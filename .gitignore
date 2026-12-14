@@ -17,3 +17,6 @@ users*.txt
 passwords*.txt
 found*.txt
 .DS_Store
+
+# Local planning notes (never published)
+notes/
