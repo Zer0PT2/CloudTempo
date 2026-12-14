@@ -1,0 +1,302 @@
+"""End-to-end runs of the real CLI.
+
+Dry runs use the built-in simulator on a virtual clock.  "Live" runs point
+--trevorspray-path at a stub that runs the same simulator, so the real-clock
+code path (process stop, control files, pace guard) is exercised without any
+network traffic.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+USERS = [f"user{i}@contoso.com" for i in range(1, 7)]
+PASSWORDS = ["Winter2026!", "Spring2026!", "Summer2026!", "Fall2026!", "Contoso1!", "Welcome1!", "Password1!"]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="ct-test-"))
+        self.users = self.tmp / "users.txt"
+        self.users.write_text("\n".join(USERS) + "\n")
+        self.pw = self.tmp / "passwords.txt"
+        self.pw.write_text("\n".join(PASSWORDS) + "\n")
+        self.out = self.tmp / "out"
+        self.env = dict(os.environ, CLOUDTEMPO_STATE_DIR=str(self.tmp / "state"),
+                        PYTHONPATH=str(ROOT), NO_COLOR="1")
+        self.stub = self.tmp / "trevorspray"
+        self.stub.write_text(f"#!{sys.executable}\nimport sys\nsys.path.insert(0, {str(ROOT)!r})\n"
+                             "from cloudtempo.simulator import main\nsys.exit(main())\n")
+        self.stub.chmod(0o755)
+
+    def args(self, *extra, live=False, out=None, users=True):
+        a = [sys.executable, "-m", "cloudtempo", "run", "-o", str(out or self.out), "--yes"]
+        if users:
+            a += ["-u", str(self.users), "-p", str(self.pw), "-d", "contoso.com"]
+        if live:
+            a += ["--trevorspray-path", str(self.stub), "--direct", "--skip-tenant-check"]
+        else:
+            a += ["--dry-run"]
+        return a + list(extra)
+
+    def run_cli(self, *extra, scenario=None, sim_delay=0.0, live=False, out=None, users=True, timeout=120):
+        env = dict(self.env, CLOUDTEMPO_SIM_SCENARIO=json.dumps(scenario or {}), CLOUDTEMPO_SIM_DELAY=str(sim_delay))
+        return subprocess.run(self.args(*extra, live=live, out=out, users=users), env=env, cwd=self.tmp,
+                              capture_output=True, text=True, timeout=timeout)
+
+    def state(self, out=None):
+        return json.loads(((out or self.out) / "cloudtempo.state.json").read_text())
+
+
+class DryRunTests(Base):
+    def test_pace_invariant(self):
+        r = self.run_cli("--limit", "2", "--wait", "30")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual(st["status"], "complete")
+        self.assertEqual(st["counters"]["attempts"], len(USERS) * len(PASSWORDS))
+        for user, pairs in st["pairs"].items():
+            times = sorted(rec["ts"] for rec in pairs.values())
+            for i, t in enumerate(times):
+                in_window = [x for x in times if t <= x < t + 30 * 60]
+                self.assertLessEqual(len(in_window), 2, f"{user} got >2 attempts in 30 min")
+        self.assertEqual(r.stdout.count("waiting 30m"), 3)
+        for name in ("results.json", "results.csv", "timeline.html"):
+            self.assertTrue((self.out / name).exists())
+        self.assertEqual(oct((self.out / "cloudtempo.state.json").stat().st_mode & 0o777), "0o600")
+        self.assertEqual(oct(self.out.stat().st_mode & 0o777), "0o700")
+
+    def test_findings_and_exclusions(self):
+        scenario = {"user1:Spring2026!": "50076", "user2": "50034", "user3:Winter2026!": "50053",
+                    "user4:Winter2026!": "77777", "user5:Summer2026!": "200"}
+        r = self.run_cli(scenario=scenario)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual({f["user"] for f in st["findings"]}, {"user1@contoso.com", "user5@contoso.com"})
+        self.assertEqual(st["excluded"]["user2@contoso.com"]["reason"], "nonexistent")
+        self.assertEqual(st["excluded"]["user3@contoso.com"]["reason"], "locked")
+        self.assertEqual(st["excluded"]["user4@contoso.com"]["reason"], "review")
+        # nobody excluded is ever sprayed again
+        for user, info in st["excluded"].items():
+            later = [int(i) for i in st["pairs"][user]]
+            self.assertEqual(max(later), min(later) if info["reason"] != "found" else max(later))
+        self.assertEqual(len(st["pairs"]["user1@contoso.com"]), 2)  # stopped after the valid password
+        creds = (self.out / "creds.txt").read_text()
+        self.assertIn("user1@contoso.com:Spring2026!", creds)
+        self.assertIn("NO MFA", creds)
+
+    def test_lockout_streak_pauses_then_resumes(self):
+        scenario = {f"user{i}:Winter2026!": "50053" for i in range(1, 7)}
+        r = self.run_cli("--max-lockouts", "4", scenario=scenario, sim_delay=0.4)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual((st["status"], st["pause_reason"]), ("paused", "lockout_streak"))
+        self.assertEqual(st["counters"]["locked"], 5)
+        self.assertEqual(st["pairs"]["user6@contoso.com"]["0"]["status"], "uncertain")
+        self.assertIn("SAFETY PAUSE", r.stdout)
+        # resume: user6 is not retried with the same password; others are all quarantined
+        r2 = self.run_cli("--resume", users=False)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        st = self.state()
+        self.assertEqual(st["pairs"]["user6@contoso.com"]["0"]["status"], "uncertain")
+        self.assertEqual(len(st["pairs"]["user6@contoso.com"]), len(PASSWORDS))
+        self.assertEqual(len(st["pairs"]["user1@contoso.com"]), 1)
+
+    def test_scattered_lockouts_trip_growth_guard(self):
+        # Lockouts separated by normal failures never form a streak of 5 but still grow the history.
+        scenario = {"user1:Winter2026!": "50053", "user3:Winter2026!": "50053", "user5:Winter2026!": "50053",
+                    "user2:Spring2026!": "50053", "user4:Spring2026!": "50053", "user6:Summer2026!": "50053"}
+        r = self.run_cli(scenario=scenario, sim_delay=0.3)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(self.state()["pause_reason"], "lockout_growth")
+
+    def test_tenant_error_stops(self):
+        r = self.run_cli(scenario={"*:Winter2026!": "50128"}, sim_delay=0.3)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertEqual(self.state()["status"], "error")
+
+    def test_validate_users(self):
+        r = self.run_cli("--validate-users", "onedrive", scenario={"enum:user2": False})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertNotIn("user2@contoso.com", st["pairs"])
+        self.assertIn("user2@contoso.com", (self.out / "unconfirmed-users.txt").read_text())
+
+    def test_window_wait(self):
+        hour = time.localtime().tm_hour
+        start = (hour + 3) % 24
+        r = self.run_cli("--window", f"{start:02d}:00-{(start + 1) % 24:02d}:00")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Outside approved window", r.stdout)
+
+    def test_resume_with_edited_password_list(self):
+        # Pause part-way through password 2 (Spring2026!) on a lockout.
+        r = self.run_cli("--max-lockouts", "0", "--wait", "0", scenario={"user3:Spring2026!": "50053"}, sim_delay=0.3)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual(st["password_progress"][1]["status"], "in_progress")
+        before_p1 = {u: p.get("0") for u, p in st["pairs"].items()}
+        sprayed_p2 = {u for u, p in st["pairs"].items() if "1" in p}
+        self.assertTrue(1 < len(sprayed_p2) < len(USERS))
+
+        edited = self.tmp / "edited.txt"
+        edited.write_text("Winter2026!\nSpring2026!\nNewOne2026!\nFall2026!\n")
+        r = self.run_cli("--resume", "-p", str(edited), "--wait", "0", users=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("REPLACED from", r.stdout)
+        self.assertNotIn("Pace guard", r.stdout)       # simulated clock continues from the saved run
+        self.assertIn("1 already done (skipped), 1 partly done (continues), 3 to go (1 new), 4 removed", r.stdout)
+        st = self.state()
+        pw, prog = st["passwords"], st["password_progress"]
+        self.assertEqual([pw[i] for i in st["order"]], ["Winter2026!", "Spring2026!", "NewOne2026!", "Fall2026!"])
+        self.assertEqual({u: p.get("0") for u, p in st["pairs"].items()}, before_p1)     # password 1 not re-sprayed
+        new_idx = pw.index("NewOne2026!")
+        for name in ("Summer2026!", "Contoso1!", "Welcome1!", "Password1!"):
+            i = pw.index(name)
+            self.assertEqual(prog[i]["status"], "dropped")
+            self.assertFalse(any(str(i) in p for p in st["pairs"].values()))           # never sprayed
+        for i in (1, new_idx, pw.index("Fall2026!")):
+            self.assertEqual(prog[i]["status"], "done")
+        # password 2 finished only for users who had not had it (user3 is locked and quarantined)
+        p2_users = {u for u, p in st["pairs"].items() if "1" in p}
+        self.assertNotIn("user3@contoso.com", {u for u, p in st["pairs"].items() if str(new_idx) in p})
+        self.assertEqual(len(p2_users), len(USERS))
+        self.assertEqual(st["counters"]["attempts"], sum(1 for p in st["pairs"].values() for r in p.values()
+                                                         if r["status"] != "skipped_prior"))
+        events = (self.out / "events.jsonl").read_text()
+        self.assertIn("password_list_replaced", events)
+        # a list with nothing new left -> nothing to do
+        done_only = self.tmp / "done.txt"
+        done_only.write_text("Winter2026!\n")
+        r = self.run_cli("--resume", "-p", str(done_only), users=False)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("nothing left to spray", r.stdout)
+        # -u / -d still refused on resume
+        r = subprocess.run(self.args("--resume", "-u", str(self.users), users=False), env=self.env, cwd=self.tmp,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+
+    def test_refuses_without_confirmation_or_on_conflicts(self):
+        a = [x for x in self.args() if x != "--yes"]
+        r = subprocess.run(a, env=self.env, cwd=self.tmp, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--yes", r.stderr)
+        self.assertFalse((self.out / "cloudtempo.state.json").exists())
+        self.assertEqual(self.run_cli("--limit", "0").returncode, 1)
+        self.assertEqual(self.run_cli("--proxy", "socks5://x:1", "--direct").returncode, 1)
+        self.assertEqual(self.run_cli().returncode, 0)
+        r = self.run_cli()  # existing output without --resume/--start-fresh
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--resume", r.stderr)
+        r = self.run_cli("--resume")  # -u/-p/-d not allowed on resume
+        self.assertEqual(r.returncode, 1)
+
+
+class LiveStubTests(Base):
+    def test_network_error_stops_retry_then_continues(self):
+        # A transient error stops trevorspray at once (no repeat attempts on user2), backs off, and carries on.
+        r = self.run_cli("--network-retry-wait", "0.2", "--delay", "0", "--wait", "0", live=True,
+                         scenario={"user2:Winter2026!": "WEBERR"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual(st["pairs"]["user2@contoso.com"]["0"]["status"], "uncertain")
+        self.assertEqual(st["counters"]["attempts"], len(USERS) * len(PASSWORDS))
+        self.assertIn("Network error 1/3", r.stdout)
+
+    def test_persistent_network_errors_pause(self):
+        r = self.run_cli("--network-retry-wait", "0.2", "--tool-error-limit", "2", live=True,
+                         scenario={"*:Winter2026!": "WEBERR"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual(st["pause_reason"], "network")
+        # one uncertain user per failed invocation, never the same user twice
+        self.assertEqual(st["counters"]["uncertain"], 3)
+
+    def test_silence_timeout(self):
+        r = self.run_cli("--silence-timeout", "2", live=True, scenario={"user3:Winter2026!": "HANG"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(self.state()["pause_reason"], "silence")
+
+    def test_crash(self):
+        r = self.run_cli(live=True, scenario={"user3:Winter2026!": "CRASH"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(self.state()["pause_reason"], "exit")
+
+    def _start(self, *extra, sim_delay=0.3):
+        env = dict(self.env, CLOUDTEMPO_SIM_SCENARIO="{}", CLOUDTEMPO_SIM_DELAY=str(sim_delay))
+        return subprocess.Popen(self.args(*extra, live=True), env=env, cwd=self.tmp, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True)
+
+    def _wait_for(self, predicate, timeout=20):
+        end = time.time() + timeout
+        while time.time() < end:
+            if predicate():
+                return True
+            time.sleep(0.1)
+        return False
+
+    def ctl(self, cmd):
+        return subprocess.run([sys.executable, "-m", "cloudtempo", cmd, "-o", str(self.out)], env=self.env,
+                              capture_output=True, text=True)
+
+    def test_stop_file_and_resume(self):
+        p = self._start("--delay", "0")
+        self.assertTrue(self._wait_for(lambda: (self.out / "cloudtempo.state.json").exists()
+                                       and self.state()["counters"]["attempts"] >= 2))
+        self.assertEqual(self.ctl("stop").returncode, 0)
+        out, _ = p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 2, out)
+        st = self.state()
+        self.assertEqual(st["status"], "stopped")
+        done = st["counters"]["attempts"]
+        self.assertLess(done, len(USERS))
+        r = self.run_cli("--resume", "--wait", "0", "--delay", "0", live=True, users=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual(st["status"], "complete")
+        total = sum(len(p) for p in st["pairs"].values())
+        self.assertEqual(total, len(USERS) * len(PASSWORDS))
+
+    def test_pause_file_holds(self):
+        p = self._start("--delay", "0", "--wait", "0")
+        self.assertTrue(self._wait_for(lambda: (self.out / "cloudtempo.state.json").exists()))
+        self.ctl("pause")
+        self.assertTrue(self._wait_for(lambda: self.state()["status"] == "held"))
+        n = self.state()["counters"]["attempts"]
+        time.sleep(1.5)
+        self.assertEqual(self.state()["counters"]["attempts"], n)
+        self.assertIn("PAUSE=yes", self.ctl("status").stdout)
+        self.ctl("unpause")
+        out, _ = p.communicate(timeout=120)
+        self.assertEqual(p.returncode, 0, out)
+
+    def test_cross_run_pace_guard(self):
+        self.pw.write_text("Winter2026!\n")
+        r = self.run_cli("--limit", "1", "--wait", "0.05", "--delay", "0", live=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        # A new output folder against the same tenant must still respect the 3-second window.
+        self.pw.write_text("Spring2026!\n")
+        t0 = time.time()
+        r2 = self.run_cli("--limit", "1", "--wait", "0.05", "--delay", "0", live=True, out=self.tmp / "second")
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("Pace guard", r2.stdout)
+        self.assertGreater(time.time() - t0, 1.5)
+
+    def test_tenant_lock_blocks_concurrent_runs(self):
+        p = self._start("--delay", "0", sim_delay=0.5)
+        self.assertTrue(self._wait_for(lambda: (self.out / "cloudtempo.state.json").exists()))
+        busy = self.run_cli("--delay", "0", live=True, out=self.tmp / "other")
+        p.kill()
+        p.communicate()
+        self.assertEqual(busy.returncode, 1)
+        self.assertIn("already spraying this tenant", busy.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,19 @@
+__pycache__/
+*.py[cod]
+.ruff_cache/
+*.egg-info/
+build/
+.venv/
+
+# CloudTempo output: contains real passwords and personal data. Never commit it.
+cloudtempo-out*/
+cloudtempo-dry-run-out*/
+cloudtempo-recon*/
+cloudtempo-users*/
+*-out/
+
+# Input lists for a specific test
+users*.txt
+passwords*.txt
+found*.txt
+.DS_Store

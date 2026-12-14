@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloudtempo"
+version = "0.1.0"
+description = "Paced, lockout-aware M365 password spraying with trevorspray for authorized external assessments"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["rich>=13"]
+
+[project.scripts]
+cloudtempo = "cloudtempo.cli:main"
+
+[tool.setuptools]
+packages = ["cloudtempo"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F"]
+ignore = ["E501", "E701"]
+
+[tool.setuptools.package-data]
+cloudtempo = ["wordlists/*.txt"]
