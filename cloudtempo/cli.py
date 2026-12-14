@@ -19,12 +19,13 @@ from . import __version__
 from .inputs import InputError, read_passwords, read_users
 from .ledger import TenantBusy, TenantLedger
 from .notify import Notifier
-from .reports import summary, write_reports
+from .reports import write_reports
 from .runner import (MSOL_HOST_V4, MSOL_HOST_V6, Campaign, build_spray_command, estimate_seconds,
                      proxy_check, tool_command_base)
 from .ui import make_ui
 from .schedule import RealClock, VirtualClock, Window, fmt_duration, fmt_ts
-from .state import ARTIFACTS, PAUSE_FILE, STOP_FILE, RunState, StateError, control_flags
+from .registry import describe, list_runs, register
+from .state import ARTIFACTS, PAUSE_FILE, STOP_FILE, RunState, StateError
 from . import enum_users as EU
 from . import teams as T
 from . import usernames as U
@@ -140,6 +141,12 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("-o", "--output", default="cloudtempo-out", help="output directory")
         if name == "status":
             s.add_argument("--json", action="store_true", help="machine-readable output")
+            s.add_argument("--events", type=int, default=0, metavar="N",
+                           help="with --json: include the last N events from events.jsonl")
+    ls = sub.add_parser("list", help="list the sprays on this machine and which are running")
+    ls.add_argument("--json", action="store_true", help="machine-readable output")
+    ls.add_argument("--no-scan", action="store_true",
+                    help="only show runs CloudTempo recorded (skip scanning the home folder)")
     add_recon_parsers(sub)
     return p
 
@@ -515,6 +522,10 @@ def cmd_run(args) -> int:
         state.lock_dir()
     except StateError as exc:
         raise CliError(str(exc)) from None
+    try:
+        register(state.dir, tenant, cfg.get("engagement", ""), dry, clock.now())
+    except OSError:
+        pass  # the registry only helps 'cloudtempo list'; never block a spray on it
     # Dry runs keep their simulated history inside the output folder so they never
     # touch (or get confused by) the real per-tenant ledger.
     ledger = TenantLedger(tenant, dry_run=dry, state_dir=outdir / ".ledger" if dry else None)
@@ -597,13 +608,8 @@ def _load(outdir: str) -> RunState:
 def cmd_status(args) -> int:
     state = _load(args.output)
     d = state.data
-    s = summary(d)
-    flags = control_flags(state.dir)
-    s["control"] = flags
-    s["waiting_until"] = d.get("waiting_until")
-    s["waiting_reason"] = d.get("waiting_reason", "")
-    s["findings"] = [{k: f[k] for k in ("user", "code", "detail", "ts")} for f in d["findings"]]
-    s["lockouts"] = d["lockouts"]
+    s = describe(state.dir, events=max(0, args.events))
+    flags = s["control"]
     if args.json:
         print(json.dumps(s, indent=2))
         return 0
@@ -612,7 +618,8 @@ def cmd_status(args) -> int:
     print(f"  Tenant     : {s['tenant']}  {('[' + s['engagement'] + ']') if s['engagement'] else ''}"
           f"{'  DRY RUN' if s['dry_run'] else ''}")
     reason = f" ({s['pause_reason']})" if s["pause_reason"] and s["status"] in ("paused", "error") else ""
-    print(f"  Status     : {s['status']}{reason}" + (f" - {s['pause_detail']}" if s["pause_detail"] else ""))
+    running = " (running)" if s["running"] else ""
+    print(f"  Status     : {s['status']}{reason}{running}" + (f" - {s['pause_detail']}" if s["pause_detail"] else ""))
     if s["waiting_until"]:
         print(f"  Waiting    : {s['waiting_reason']} until {fmt_ts(s['waiting_until'])}")
     print(f"  Progress   : {s['passwords_done']}/{s['passwords']} passwords, {c['attempts']} attempts")
@@ -625,6 +632,24 @@ def cmd_status(args) -> int:
         print(f"  [+] {f['user']}  {f['code']}  {f['detail']}")
     for x in d["lockouts"]:
         print(f"  [X] locked {x['user']}  password #{x['password_index'] + 1}  {fmt_ts(x['ts'])}")
+    return 0
+
+
+def cmd_list(args) -> int:
+    runs = list_runs(scan_home=not args.no_scan)
+    if args.json:
+        print(json.dumps(runs, indent=2))
+        return 0
+    if not runs:
+        print("No CloudTempo runs found on this machine.")
+        return 0
+    print(f"{'RUNNING':<8} {'STATUS':<9} {'DOMAIN':<24} {'PROGRESS':<10} {'VALID':>5} {'LOCKED':>6}  PATH")
+    for r in runs:
+        c = r["counters"]
+        prog = f"{r['passwords_done']}/{r['passwords']}"
+        mark = "yes" if r["running"] else ""
+        dom = r["tenant"] + (" (dry)" if r["dry_run"] else "")
+        print(f"{mark:<8} {r['status']:<9} {dom:<24} {prog:<10} {c['valid']:>5} {c['locked']:>6}  {r['path']}")
     return 0
 
 
@@ -858,6 +883,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return cmd_run(args)
         if args.command == "status":
             return cmd_status(args)
+        if args.command == "list":
+            return cmd_list(args)
         if args.command == "pause":
             return cmd_flag(args, PAUSE_FILE, True)
         if args.command == "unpause":

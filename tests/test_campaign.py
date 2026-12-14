@@ -276,6 +276,32 @@ class LiveStubTests(Base):
         out, _ = p.communicate(timeout=120)
         self.assertEqual(p.returncode, 0, out)
 
+    def ctl_json(self, *args):
+        r = subprocess.run([sys.executable, "-m", "cloudtempo", *args], env=self.env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout)
+
+    def test_list_and_status_json(self):
+        p = self._start("--delay", "0", "--wait", "0", sim_delay=0.2)
+        self.assertTrue(self._wait_for(lambda: (self.out / "cloudtempo.state.json").exists()))
+        self.ctl("pause")
+        self.assertTrue(self._wait_for(lambda: self.state()["status"] == "held"))
+        runs = self.ctl_json("list", "--json", "--no-scan")
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["path"], str(self.out.resolve()))
+        self.assertTrue(runs[0]["running"])
+        st = self.ctl_json("status", "-o", str(self.out), "--json", "--events", "3")
+        self.assertTrue(st["running"])
+        self.assertTrue(st["control"]["pause"])
+        self.assertLessEqual(len(st["events"]), 3)
+        self.assertEqual(st["current"]["users_total"], len(USERS))
+        self.assertEqual(st["users_left"], len(USERS))
+        self.ctl("stop")
+        p.communicate(timeout=60)
+        runs = self.ctl_json("list", "--json", "--no-scan")
+        self.assertFalse(runs[0]["running"])
+        self.assertEqual(runs[0]["status"], "stopped")
+
     def test_cross_run_pace_guard(self):
         self.pw.write_text("Winter2026!\n")
         r = self.run_cli("--limit", "1", "--wait", "0.05", "--delay", "0", live=True)

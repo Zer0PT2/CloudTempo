@@ -227,7 +227,11 @@ cloudtempo status  -o cloudtempo-out   # progress, found passwords, lockouts, cu
 cloudtempo pause   -o cloudtempo-out   # hold the spray; it keeps running but sends nothing
 cloudtempo unpause -o cloudtempo-out   # continue a held spray
 cloudtempo stop    -o cloudtempo-out   # stop the spray; continue later with --resume
+cloudtempo list                        # every spray on this server, and which are running
 ```
+
+`cloudtempo status` and `cloudtempo list` both accept `--json` for use in scripts. `status --json --events 20` also
+includes the last 20 events.
 
 `Ctrl-c` in the spray window also stops it cleanly.
 
