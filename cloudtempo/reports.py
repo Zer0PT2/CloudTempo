@@ -63,6 +63,7 @@ def summary(data: Dict) -> Dict:
     cfg = data["config"]
     return {
         "tenant": data["tenant"],
+        "target": cfg.get("target", "msol"),
         "engagement": cfg.get("engagement", ""),
         "status": data["status"],
         "pause_reason": data.get("pause_reason", ""),

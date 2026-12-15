@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import re
 import time
 import os
 import shutil
@@ -34,10 +35,12 @@ from .recon import run_recon
 
 TEAM_LIMIT, TEAM_WAIT, TEAM_DELAY = 2, 30.0, 9.0
 ENTRA_LOCKOUT_THRESHOLD = 10   # Entra Smart Lockout default (3 in US Government tenants)
+LOCKOUT_MARGIN = 2             # failed sign-ins left for the users' own typos
 DEFAULTS = {
     "limit": TEAM_LIMIT, "wait": TEAM_WAIT, "delay": TEAM_DELAY, "jitter": 0.0, "timeout": 10.0,
     "proxy": "socks5://127.0.0.1:1080", "subnet": None, "interface": None, "direct": False,
     "ipv6": True, "random_useragent": True, "max_lockouts": 4, "user_budget": 0, "budget_window": 24.0,
+    "lockout_threshold": 0, "target": "msol", "okta_org": None,
     "window": None, "tz": None, "days": None,
     "validate_users": None, "validate_delay": 1.0,
     "webhook": None, "webhook_format": "slack", "webhook_secrets": False,
@@ -46,7 +49,8 @@ DEFAULTS = {
 }
 # Settings an operator may change when resuming (e.g. the client changed the authorized pace).
 RESUME_OVERRIDABLE = [
-    "limit", "wait", "delay", "jitter", "timeout", "proxy", "subnet", "interface", "direct", "ipv6", "random_useragent", "max_lockouts", "user_budget", "budget_window", "window", "tz", "days", "webhook", "webhook_format",
+    "limit", "wait", "delay", "jitter", "timeout", "proxy", "subnet", "interface", "direct", "ipv6",
+    "random_useragent", "max_lockouts", "user_budget", "budget_window", "lockout_threshold", "window", "tz", "days", "webhook", "webhook_format",
     "webhook_secrets", "engagement", "trevorspray_path", "tool_error_limit", "network_retry_wait", "silence_timeout", "verbose",
 ]
 
@@ -55,6 +59,7 @@ RUN_EPILOG = """examples:
   cloudtempo run -u users.txt -p passwords.txt -d contoso.com --engagement ACME-EXT-2026
   cloudtempo run -u users.txt -p passwords.txt -d contoso.com --limit 1 --wait 60 \\
       --window 08:00-17:00 --tz America/New_York --days mon-fri
+  cloudtempo run -u users.txt -p passwords.txt --okta contoso.okta.com --lockout-threshold 5 --direct
   cloudtempo run --resume -o cloudtempo-out
   cloudtempo run --resume -o cloudtempo-out -p edited-passwords.txt   # swap in an edited list
 other commands: status | pause | unpause | stop | report   (each takes -o DIR)
@@ -78,7 +83,10 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("-u", "--users", help="usernames file (user@domain or bare names)")
     g.add_argument("-p", "--passwords", help="passwords file, one per line, sprayed in order "
                    "(with --resume: replaces the passwords not yet sprayed)")
-    g.add_argument("-d", "--domain", help="tenant domain, e.g. contoso.com")
+    g.add_argument("-d", "--domain", help="tenant domain, e.g. contoso.com (with --okta: optional, "
+                   "added to bare usernames)")
+    g.add_argument("--okta", default=None, metavar="ORG",
+                   help="spray this Okta org instead of Microsoft 365, e.g. contoso.okta.com")
     g.add_argument("--engagement", default=None, help="engagement label for reports and alerts")
 
     g = r.add_argument_group("pace (set to what the client authorized)")
@@ -99,6 +107,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="at most N attempts per user in any --budget-window (default off; 0 turns it off)")
     g.add_argument("--budget-window", type=float, default=None, metavar="HOURS",
                    help="length of the --user-budget window in hours (default 24)")
+    g.add_argument("--lockout-threshold", type=int, default=None, metavar="N",
+                   help="the organization's lockout threshold (failed sign-ins before lockout); keeps --user-budget "
+                        f"at most N-{LOCKOUT_MARGIN} (required with --okta)")
     g.add_argument("--validate-users", choices=["onedrive", "seamless_sso", "teams_photo"], default=None,
                    help="confirm usernames with trevorspray enumeration first (no passwords sent)")
     g.add_argument("--dry-run", action="store_true", help="simulate the whole run; sends nothing")
@@ -283,8 +294,27 @@ def validate_config(cfg: Dict) -> Optional[Window]:
         raise CliError("--user-budget cannot be negative")
     if not 0 < cfg.get("budget_window", 24) <= RETENTION_SECONDS / 3600:
         raise CliError(f"--budget-window must be between 0 and {RETENTION_SECONDS // 3600} hours")
+    threshold = int(cfg.get("lockout_threshold") or 0)
+    if threshold < 0:
+        raise CliError("--lockout-threshold cannot be negative")
+    if cfg.get("target") == "okta" and not threshold:
+        raise CliError("--okta needs --lockout-threshold N (the organization's Okta lockout policy). Okta usually hides "
+                       "lockouts, so CloudTempo can't detect them and relies on staying under that number")
+    if threshold:
+        most = threshold - LOCKOUT_MARGIN
+        if most < 1:
+            raise CliError(f"--lockout-threshold {threshold} leaves no room: CloudTempo keeps {LOCKOUT_MARGIN} "
+                           "failed sign-ins per user free for the users' own mistakes")
+        if not cfg.get("user_budget"):
+            cfg["user_budget"] = most
+        elif cfg["user_budget"] > most:
+            raise CliError(f"--user-budget {cfg['user_budget']} is too high for --lockout-threshold {threshold}: "
+                           f"at most {most} (leaving {LOCKOUT_MARGIN} for the users' own mistakes)")
     if cfg.get("user_budget") and cfg["user_budget"] < cfg["limit"]:
-        raise CliError("--user-budget is smaller than --limit; no group could ever finish")
+        raise CliError(f"--user-budget {cfg['user_budget']} is smaller than --limit {cfg['limit']}; no group could "
+                       "ever finish (lower --limit)")
+    if cfg.get("target") == "okta" and cfg.get("validate_users"):
+        raise CliError("--validate-users uses Microsoft services and doesn't work with --okta")
     modes = sum(bool(x) for x in (cfg.get("proxy") and not cfg.get("direct"), cfg.get("subnet"), cfg.get("direct")))
     if modes != 1:
         raise CliError("choose exactly one of --proxy, --subnet, or --direct")
@@ -317,23 +347,53 @@ def aggressive(cfg: Dict) -> List[str]:
 
 
 def lockout_notes(cfg: Dict, remaining_passwords: int) -> List[str]:
-    """Warn when the plan is likely to run into Entra Smart Lockout."""
+    """Warn when the plan is likely to run into lockouts."""
+    if cfg.get("target") == "okta":
+        return ["Okta normally answers a locked account like a wrong password, so CloudTempo may not see lockouts. "
+                f"The user budget ({cfg.get('user_budget')} per {cfg.get('budget_window', 24):g} h) is the main "
+                "protection: check it against the organization's lockout policy"]
     if cfg.get("user_budget") or remaining_passwords < ENTRA_LOCKOUT_THRESHOLD:
         return []
     return [f"{remaining_passwords} passwords per user and no --user-budget: Entra Smart Lockout locks an "
             f"account after {ENTRA_LOCKOUT_THRESHOLD} failed sign-ins by default, whatever the source IP"]
 
 
-def check_proxy(proxy: str, ipv6: bool = True) -> str:
+def check_proxy(proxy: str, ipv6: bool = True, host: Optional[str] = None) -> str:
     parsed = urllib.parse.urlparse(proxy)
     if not parsed.hostname or not parsed.port:
         raise CliError(f"cannot parse proxy {proxy!r} (expected e.g. socks5://127.0.0.1:1080)")
-    ok, detail = proxy_check(proxy, MSOL_HOST_V6 if ipv6 else MSOL_HOST_V4)
+    ok, detail = proxy_check(proxy, host or (MSOL_HOST_V6 if ipv6 else MSOL_HOST_V4))
+    if not ok and host:
+        raise CliError(f"proxy {proxy}: {detail}. Okta doesn't answer over IPv6, so an IPv6 trevorproxy can't reach "
+                       "it. Use an IPv4 proxy with --proxy, or --direct.")
     if not ok:
         raise CliError(f"proxy {proxy}: {detail}. Start trevorproxy first, e.g.\n"
                        f"  sudo trevorproxy subnet -s <your-ipv6-range>/64 -i eth0\n"
                        f"or choose --subnet/--direct.")
     return detail
+
+
+OKTA_ORG_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
+
+def okta_org(value: str) -> str:
+    """Normalise --okta: accept a bare host or a URL, return the host."""
+    v = value.strip().lower()
+    if "://" in v:
+        v = urllib.parse.urlparse(v).hostname or ""
+    v = v.split("/")[0]
+    if not OKTA_ORG_RE.match(v):
+        raise CliError(f"--okta {value!r} does not look like an Okta org address (e.g. contoso.okta.com)")
+    return v
+
+
+def okta_pipeline(org: str) -> str:
+    """Classic or Identity Engine, from the org's public metadata.  Okta answers this for any
+    *.okta.com name, even one with no org behind it, so it can't confirm the org exists."""
+    req = urllib.request.Request(f"https://{org}/.well-known/okta-organization", headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        info = json.loads(resp.read(65536).decode("utf-8", "replace"))
+    return {"idx": "Identity Engine", "v1": "Classic Engine"}.get(info.get("pipeline"), "engine unknown")
 
 
 def tenant_realm(domain: str) -> Dict:
@@ -376,7 +436,7 @@ def summary_rows(cfg: Dict, data: Dict, window: Optional[Window], realm: str, ou
         rows.append(("Last stop", f"{data['status']}: {data['pause_detail']}"))
     rows += [
         ("Engagement", cfg.get("engagement") or "-"),
-        ("Tenant", f"{data['tenant']}  {realm}"),
+        ("Okta org" if cfg.get("target") == "okta" else "Tenant", f"{data['tenant']}  {realm}"),
         ("-", ""),
         ("Users", f"{users_total}" + (f" ({excluded} already excluded)" if excluded else "")),
         ("Passwords", f"{pw_total}" + (f" ({done} done, {remaining_pw} remaining)" if resume else "")),
@@ -431,7 +491,7 @@ def cmd_run(args) -> int:
 
     list_change = None
     if args.resume:
-        if args.users or args.domain:
+        if args.users or args.domain or args.okta:
             raise CliError("--resume uses the users and domain saved in the output directory; do not pass -u/-d "
                            "(-p is allowed: it replaces the passwords not yet sprayed)")
         try:
@@ -459,16 +519,21 @@ def cmd_run(args) -> int:
         cfg = resolve_config(args, base=state.data["config"])
         tenant = data["tenant"]
     else:
-        if not (args.users and args.passwords and args.domain):
-            raise CliError("-u/--users, -p/--passwords and -d/--domain are required (or use --resume)")
+        if not (args.users and args.passwords and (args.domain or args.okta)):
+            raise CliError("-u/--users, -p/--passwords and -d/--domain (or --okta) are required (or use --resume)")
         if RunState.exists(outdir) and not args.start_fresh:
             raise CliError(f"{outdir} already holds a CloudTempo run; use --resume, --start-fresh, or -o NEWDIR")
         cfg = resolve_config(args)
-        tenant = args.domain.strip().lower().lstrip("@")
-        if "." not in tenant or "/" in tenant:
+        user_domain = (args.domain or "").strip().lower().lstrip("@")
+        if user_domain and ("." not in user_domain or "/" in user_domain):
             raise CliError(f"--domain {args.domain!r} does not look like a domain")
+        if args.okta:
+            cfg.update(target="okta", okta_org=okta_org(args.okta))
+            tenant = cfg["okta_org"]
+        else:
+            tenant = user_domain
         try:
-            users, warnings = read_users(args.users, tenant)
+            users, warnings = read_users(args.users, user_domain)
             passwords = read_passwords(args.passwords)
         except (OSError, InputError, UnicodeDecodeError) as exc:
             raise CliError(str(exc)) from None
@@ -495,10 +560,15 @@ def cmd_run(args) -> int:
         if cfg.get("subnet") and os.geteuid() != 0:
             raise CliError("--subnet needs root (trevorspray manipulates iptables); run with sudo")
         if cfg.get("proxy") and not cfg.get("direct") and not cfg.get("subnet"):
-            proxy_note = check_proxy(cfg["proxy"], cfg.get("ipv6", True))
+            proxy_note = check_proxy(cfg["proxy"], cfg.get("ipv6", True), cfg.get("okta_org"))
 
     realm = ""
-    if not dry and not args.skip_tenant_check:
+    if not dry and not args.skip_tenant_check and cfg.get("target") == "okta":
+        try:
+            realm = f"[{okta_pipeline(tenant)}; Okta can't confirm the org exists, so check the name]"
+        except Exception as exc:
+            realm = f"[Okta check failed: {type(exc).__name__}]"
+    elif not dry and not args.skip_tenant_check:
         try:
             info = tenant_realm(tenant)
             ns = info.get("NameSpaceType", "Unknown")
@@ -507,7 +577,8 @@ def cmd_run(args) -> int:
             if ns == "Unknown":
                 raise CliError(f"{tenant} does not appear to have an Entra ID / M365 tenant (NameSpaceType Unknown)")
             if ns == "Federated":
-                realm += "  WARNING: federated (ADFS/third-party IdP); msol results may not reflect the IdP"
+                realm += ("  WARNING: federated (ADFS/third-party IdP); msol results may not reflect the IdP"
+                          " (if it's Okta, spray Okta with --okta)")
         except CliError:
             raise
         except Exception as exc:

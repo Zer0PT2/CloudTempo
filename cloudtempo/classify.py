@@ -1,4 +1,4 @@
-"""Parse trevorspray output and classify Entra ID / M365 responses.
+"""Parse trevorspray output and classify Entra ID / M365 and Okta responses.
 
 trevorspray (msol module) prints one line per attempt in the form::
 
@@ -164,12 +164,50 @@ def classify_response(level: str, message: str):
     return REVIEW, ("HTTP" + h.group(1)) if h else "", "Unrecognized response: " + _short(message)
 
 
+# --- Okta -----------------------------------------------------------------------
+# trevorspray's okta module posts to https://ORG/api/v1/authn and prints
+#   200 + status  -> "[SUCCESS] Valid credentials!" (or "[MFA_ENROLL] Valid credentials without MFA!")
+#   200 LOCKED_OUT -> "[LOCKED_OUT] (Response code 200)"  (only if the org shows lockout failures)
+#   errors        -> "[<errorSummary>] (Response code 401)"
+# By default Okta answers a locked account with the same 401 as a wrong password.
+OKTA_RE = re.compile(r"^\[(?P<status>[^\]]*)\]\s*(?:\(Response code (?P<http>\d{3})\)|(?P<rest>.*))$")
+OKTA_VALID = {
+    "SUCCESS": "Valid password - signed in (NO MFA)",
+    "MFA_REQUIRED": "Valid password - MFA required",
+    "MFA_CHALLENGE": "Valid password - MFA required",
+    "MFA_ENROLL": "Valid password - no MFA enrolled yet",
+    "MFA_ENROLL_ACTIVATE": "Valid password - MFA enrollment in progress",
+    "PASSWORD_EXPIRED": "Valid password - password EXPIRED",
+    "PASSWORD_WARN": "Valid password - password about to expire",
+}
+
+
+def classify_okta(level: str, message: str):
+    """Return (outcome, code, detail) for trevorspray's okta message."""
+    m = OKTA_RE.match(message.strip())
+    if not m:
+        return REVIEW, "", "Unrecognized Okta response: " + _short(message)
+    status, http = m.group("status").strip(), m.group("http")
+    code = "OKTA_" + re.sub(r"[^A-Za-z0-9]+", "_", status).strip("_").upper()[:40] if status else "OKTA"
+    if status == "LOCKED_OUT":
+        return LOCKED, "OKTA_LOCKED_OUT", "Account locked (Okta lockout)"
+    if level == "SUCC" or (http is None and status in OKTA_VALID):
+        return VALID, code, OKTA_VALID.get(status, f"Valid password - Okta status {status}")
+    if http == "401" and status.lower().startswith("authentication failed"):
+        return FAILED, "OKTA_401", "Authentication failed (wrong password, unknown user, or a hidden lockout)"
+    if http == "429":
+        return THROTTLED, "OKTA_429", "Okta rate limit"
+    if http == "403":
+        return IP_BLOCKED, "OKTA_403", "Okta refused the request (ThreatInsight or a network zone block?)"
+    return REVIEW, code + (f"_{http}" if http else ""), "Unrecognized Okta response: " + _short(message)
+
+
 def _short(text: str, limit: int = 240) -> str:
     text = " ".join(text.split())
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def parse_spray_line(line: str, password: str, users: Iterable[str]) -> Parsed:
+def parse_spray_line(line: str, password: str, users: Iterable[str], target: str = "msol") -> Parsed:
     """Parse one trevorspray output line produced while spraying ``password``."""
     level, text = _split_level(line)
     users = users if isinstance(users, (set, frozenset, dict)) else set(users)
@@ -190,7 +228,8 @@ def parse_spray_line(line: str, password: str, users: Iterable[str]) -> Parsed:
         prefix = password + " - "
         if user in users and (rest.startswith(prefix) or rest == password + " -" or rest == password):
             message = rest[len(prefix):] if rest.startswith(prefix) else ""
-            outcome, code, detail = classify_response(level, message)
+            classify_fn = classify_okta if target == "okta" else classify_response
+            outcome, code, detail = classify_fn(level, message)
             return Parsed("result", text, level, user=user, outcome=outcome, code=code, detail=detail)
 
     # trevorspray 2.x: util.request() logs this and retries the SAME pair forever;

@@ -10,6 +10,11 @@ to an AADSTS code (``"50076"``), ``"50053IP"`` for a blocked source IP,
 ``"50053?"`` for a 50053 without a description, ``"200"`` for a token, ``"WEBERR"`` for a
 network error, ``"HANG"`` to go silent, or ``"CRASH"`` to exit abruptly.
 Everything else returns AADSTS50126.  Enumeration uses ``"enum:user": false``.
+
+With ``-m okta`` it prints the okta module's format instead.  Codes: an Okta
+status (``"SUCCESS"``, ``"MFA_REQUIRED"``, ``"MFA_ENROLL"``, ``"PASSWORD_EXPIRED"``,
+``"LOCKED_OUT"``) or an HTTP status (``"429"``, ``"403"``, ``"500"``); everything
+else is a 401 "Authentication failed".
 """
 
 from __future__ import annotations
@@ -45,6 +50,23 @@ VALID_CODES = {"200", "50076", "50079", "50055", "53003", "50158", "50131", "900
 def out(level: str, msg: str) -> None:
     sys.stdout.write(f"{LEVEL[level]} {msg}\n")
     sys.stdout.flush()
+
+
+OKTA_ERRORS = {"429": "API call exceeded rate limit due to too many requests.",
+               "403": "You do not have permission to perform the requested action", "500": "Unknown"}
+
+
+def okta_line(user: str, pw: str, code: str) -> None:
+    if code in ("SUCCESS", "MFA_REQUIRED", "MFA_ENROLL", "PASSWORD_EXPIRED", "PASSWORD_WARN"):
+        extra = " without MFA!" if code == "MFA_ENROLL" else "!"
+        out("SUCC", f"{user}:{pw} - [{code}] Valid credentials{extra}")
+        sys.stdout.write('{\n    "status": "' + code + '",\n    "stateToken": "sim"\n}\n')
+    elif code == "LOCKED_OUT":
+        out("ERRR", f"{user}:{pw} - [LOCKED_OUT] (Response code 200)")
+    elif code in OKTA_ERRORS:
+        out("INFO", f"{user}:{pw} - [{OKTA_ERRORS[code]}] (Response code {code})")
+    else:
+        out("INFO", f"{user}:{pw} - [Authentication failed] (Response code 401)")
 
 
 def read_list(path: str):
@@ -88,6 +110,11 @@ def main(argv=None) -> int:
         return 0
 
     passwords = [pw for f in args.passwords for pw in read_list(f)]
+    okta = args.module == "okta"
+    if okta and not os.environ.get("TREVOR_domain"):
+        out("ERRR", "Encountered error (-v to debug): simulated okta module needs TREVOR_domain "
+                    "(the real one would wait at a prompt)")
+        return 1
     out("INFO", f"Spraying {len(users):,} users * {len(passwords):,} passwords against "
                 f"https://login.microsoft.com/common/oauth2/token at {time.ctime()}")
     count = 0
@@ -109,7 +136,9 @@ def main(argv=None) -> int:
                         out("WARN", 'Error requesting "https://login.microsoft.com/common/oauth2/token", retrying...')
                         time.sleep(0.1)
                 count += 1
-                if code == "200":
+                if okta:
+                    okta_line(user, pw, code)
+                elif code == "200":
                     out("SUCC", f"{user}:{pw} - ")
                 elif code in VALID_CODES:
                     out("SUCC", f"{user}:{pw} - {MESSAGES.get(code, 'AADSTS' + code + ': valid')}")

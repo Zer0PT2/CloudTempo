@@ -151,6 +151,41 @@ class DryRunTests(Base):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--user-budget", r.stdout + r.stderr)
 
+    def okta_args(self, *extra):
+        return ("--okta", "contoso.okta.com", "--lockout-threshold", "6") + extra
+
+    def test_okta_spray(self):
+        scenario = {"user1:Spring2026!": "MFA_REQUIRED", "user2:Winter2026!": "LOCKED_OUT",
+                    "user3:Winter2026!": "SUCCESS"}
+        r = self.run_cli(*self.okta_args("--wait", "0"), scenario=scenario)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual(st["tenant"], "contoso.okta.com")
+        self.assertEqual(st["config"]["user_budget"], 4)
+        self.assertEqual((st["counters"]["valid"], st["counters"]["locked"]), (2, 1))
+        self.assertIn("user1@contoso.com:Spring2026!", (self.out / "creds.txt").read_text())
+        for user, pairs in st["pairs"].items():
+            times = sorted(rec["ts"] for rec in pairs.values())
+            for t in times:
+                self.assertLessEqual(len([x for x in times if t <= x < t + 24 * 3600]), 4, user)
+        self.assertEqual(json.loads((self.out / "results.json").read_text())["summary"]["target"], "okta")
+
+    def test_okta_rate_limit_and_ip_block_pause(self):
+        r = self.run_cli(*self.okta_args("--wait", "0"), scenario={"user2:Winter2026!": "429"})
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(self.state()["pause_reason"], "throttled")
+        out2 = self.tmp / "out2"
+        r = self.run_cli(*self.okta_args("--wait", "0"), scenario={"user2:Winter2026!": "403"}, out=out2)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        st = self.state(out2)
+        self.assertEqual(st["pause_reason"], "ip_blocked")
+        self.assertNotIn("user2@contoso.com", st["excluded"])
+
+    def test_okta_needs_threshold(self):
+        r = self.run_cli("--okta", "contoso.okta.com")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--lockout-threshold", r.stdout + r.stderr)
+
     def test_scattered_lockouts_trip_growth_guard(self):
         # Lockouts separated by normal failures never form a streak of 5 but still grow the history.
         scenario = {"user1:Winter2026!": "50053", "user3:Winter2026!": "50053", "user5:Winter2026!": "50053",

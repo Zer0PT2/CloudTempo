@@ -5,10 +5,10 @@ import unittest
 from pathlib import Path
 
 from cloudtempo import classify as C
-from cloudtempo.cli import DEFAULTS, aggressive, lockout_notes
+from cloudtempo.cli import DEFAULTS, CliError, aggressive, lockout_notes, okta_org, validate_config
 from cloudtempo.inputs import InputError, read_passwords, read_users
 from cloudtempo.ledger import TenantBusy, TenantLedger
-from cloudtempo.runner import build_spray_command, estimate_seconds
+from cloudtempo.runner import build_spray_command, estimate_seconds, tool_env
 from cloudtempo.schedule import Window, parse_days
 
 ESC = "\x1b[1;38;5;"
@@ -49,6 +49,27 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(C.refine_lock(self.parse("ERRR", line), C.LOCK_UNKNOWN).outcome, C.LOCKED)
         self.assertEqual(C.refine_lock(self.parse("ERRR", line), C.LOCK_IP, ambiguous=True).outcome, C.LOCKED)
         self.assertIn(C.IP_BLOCKED, C.RETRYABLE)
+
+    def test_okta_results(self):
+        def okta(level, msg):
+            return C.parse_spray_line(tag(level) + "alice@contoso.com:Winter2026! - " + msg, "Winter2026!", USERS,
+                                      "okta")
+        cases = [("INFO", "[Authentication failed] (Response code 401)", C.FAILED),
+                 ("SUCC", "[SUCCESS] Valid credentials!", C.VALID),
+                 ("SUCC", "[MFA_ENROLL] Valid credentials without MFA!", C.VALID),
+                 ("SUCC", "[PASSWORD_EXPIRED] Valid credentials!", C.VALID),
+                 ("ERRR", "[LOCKED_OUT] (Response code 200)", C.LOCKED),
+                 ("INFO", "[API call exceeded rate limit due to too many requests.] (Response code 429)", C.THROTTLED),
+                 ("INFO", "[You do not have permission to perform the requested action] (Response code 403)",
+                  C.IP_BLOCKED),
+                 ("INFO", "[Unknown] (Response code 500)", C.REVIEW),
+                 ("INFO", "something new", C.REVIEW)]
+        for level, msg, want in cases:
+            p = okta(level, msg)
+            self.assertEqual((p.kind, p.outcome), ("result", want), msg)
+        # The same line is not a Microsoft result.
+        p = self.parse("INFO", "alice@contoso.com:Winter2026! - [Authentication failed] (Response code 401)")
+        self.assertEqual(p.outcome, C.REVIEW)
 
     def test_mfa_and_ca_are_valid(self):
         for code in ("50076", "50079", "50158", "53003", "50055", "530031", "90072", "50131"):
@@ -104,6 +125,14 @@ class ClassifyTests(unittest.TestCase):
 
 
 class InputTests(unittest.TestCase):
+    def test_users_without_domain_kept(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "u.txt"
+            p.write_text("Alice\nbob@contoso.com\n")
+            users, warnings = read_users(str(p), "")
+            self.assertEqual(users, ["alice", "bob@contoso.com"])
+            self.assertEqual(warnings, [])
+
     def write(self, text):
         fd, path = tempfile.mkstemp()
         with os.fdopen(fd, "w", newline="") as fh:
@@ -187,6 +216,42 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(lockout_notes(dict(cfg, user_budget=5), 12), [])
         # 12 passwords at 5 per 24 h needs at least two full windows.
         self.assertGreaterEqual(estimate_seconds(dict(cfg, user_budget=5), 10, 12), 2 * 24 * 3600)
+
+    def test_okta_command(self):
+        cfg = dict(DEFAULTS, target="okta", okta_org="contoso.okta.com")
+        cmd = build_spray_command(cfg, ["trevorspray"], "u.txt", "p.txt")
+        self.assertEqual(cmd[cmd.index("-m") + 1], "okta")
+        self.assertNotIn("--prefer-ipv6", cmd)
+        self.assertEqual(tool_env(cfg), {"TREVOR_domain": "contoso.okta.com"})
+        self.assertEqual(tool_env(dict(DEFAULTS)), {})
+
+    def test_okta_org_names(self):
+        self.assertEqual(okta_org("https://Contoso.okta.com/app/UserHome"), "contoso.okta.com")
+        self.assertEqual(okta_org("login.contoso.com"), "login.contoso.com")
+        for bad in ("contoso", "https://", "a b.okta.com"):
+            with self.assertRaises(CliError):
+                okta_org(bad)
+
+    def test_lockout_threshold(self):
+        okta = dict(DEFAULTS, target="okta", okta_org="contoso.okta.com")
+        with self.assertRaises(CliError):
+            validate_config(dict(okta))                          # Okta needs the threshold
+        cfg = dict(okta, lockout_threshold=6)
+        validate_config(cfg)
+        self.assertEqual(cfg["user_budget"], 4)                  # threshold minus the margin
+        with self.assertRaises(CliError):
+            validate_config(dict(okta, lockout_threshold=6, user_budget=5))
+        with self.assertRaises(CliError):
+            validate_config(dict(okta, lockout_threshold=2))
+        with self.assertRaises(CliError):
+            validate_config(dict(okta, lockout_threshold=3))     # budget 1 < --limit 2
+        validate_config(dict(okta, lockout_threshold=3, limit=1))
+        with self.assertRaises(CliError):
+            validate_config(dict(okta, lockout_threshold=6, validate_users="onedrive"))
+        msol = dict(DEFAULTS, lockout_threshold=10)
+        validate_config(msol)
+        self.assertEqual(msol["user_budget"], 8)
+        self.assertTrue(lockout_notes(dict(okta, lockout_threshold=6, user_budget=4), 1))
 
     def test_aggressive(self):
         self.assertEqual(aggressive(dict(DEFAULTS)), [])

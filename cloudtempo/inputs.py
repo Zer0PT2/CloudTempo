@@ -17,7 +17,7 @@ def read_users(path: str, domain: str) -> Tuple[List[str], List[str]]:
 
     * blank lines and ``#`` comments are skipped, surrounding whitespace trimmed
     * names are lowercased (trevorspray lowercases them too, so results match)
-    * bare names get ``@domain`` appended
+    * bare names get ``@domain`` appended (when a domain is given)
     * exact duplicates are removed in first-seen order
     """
     domain = domain.strip().lower()
@@ -33,10 +33,11 @@ def read_users(path: str, domain: str) -> Tuple[List[str], List[str]]:
                 raise InputError(f"{path}:{lineno}: invalid username {line!r} (no spaces, ':' or control characters)")
             user = line.lower()
             if "@" not in user:
-                user = f"{user}@{domain}"
+                if domain:   # with --okta and no -d, bare names stay as they are (Okta usernames needn't be emails)
+                    user = f"{user}@{domain}"
             elif user.count("@") != 1 or user.startswith("@") or user.endswith("@"):
                 raise InputError(f"{path}:{lineno}: invalid username {line!r}")
-            if user.split("@", 1)[1] != domain:
+            elif domain and user.split("@", 1)[1] != domain:
                 other_domains.add(user.split("@", 1)[1])
             if user not in seen:
                 seen.add(user)

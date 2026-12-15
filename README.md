@@ -27,15 +27,16 @@ audits. CloudTempo brings the same approach to Microsoft 365 and includes AuthTe
 5. [Your first spray](#your-first-spray)
 6. [Choosing the pace](#choosing-the-pace)
 7. [Long sprays and Smart Lockout](#long-sprays-and-smart-lockout)
-8. [Checking, pausing and stopping](#checking-pausing-and-stopping)
-9. [Resuming a spray](#resuming-a-spray)
-10. [Building the user list](#building-the-user-list)
-11. [Building the password list](#building-the-password-list)
-12. [Files CloudTempo creates](#files-cloudtempo-creates)
-13. [What each Microsoft response means](#what-each-microsoft-response-means)
-14. [Troubleshooting](#troubleshooting)
-15. [Limits](#limits)
-16. [Credits](#credits)
+8. [Spraying Okta](#spraying-okta)
+9. [Checking, pausing and stopping](#checking-pausing-and-stopping)
+10. [Resuming a spray](#resuming-a-spray)
+11. [Building the user list](#building-the-user-list)
+12. [Building the password list](#building-the-password-list)
+13. [Files CloudTempo creates](#files-cloudtempo-creates)
+14. [What each Microsoft response means](#what-each-microsoft-response-means)
+15. [Troubleshooting](#troubleshooting)
+16. [Limits](#limits)
+17. [Credits](#credits)
 
 ## How it works
 
@@ -205,6 +206,7 @@ the output isn't a terminal, for example when you redirect it to a file.
 | `--max-lockouts N` | Pause the spray after more than N different users lock in a row | `4` |
 | `--user-budget N` | Never try a user more than N times within `--budget-window` | off |
 | `--budget-window HOURS` | The time span for `--user-budget` (up to 336 hours) | `24` |
+| `--lockout-threshold N` | The organization's lockout threshold. Sets `--user-budget` to N-2 if you didn't set it, and refuses a higher one | none (required with `--okta`) |
 | `--window 08:00-17:00` | Only spray between these times (`business-hours` and `off-hours` also work) | any time |
 | `--tz America/New_York` | Time zone for `--window` (cloud servers usually run on UTC) | server time |
 | `--days mon-fri` | Only spray on these days | every day |
@@ -252,9 +254,55 @@ oldest attempt is older than the window. For example, at most 5 attempts per use
 cloudtempo run -u users.txt -p passwords.txt -d example.com --user-budget 5 --budget-window 24
 ```
 
-This only keeps a long spray going if Microsoft's count goes down over time. Because that isn't documented, try it on
-your own test tenant first. Spray a test account with the budget you plan to use for a few days and see whether it
-ever locks. If it does, use a smaller budget or a longer window.
+This only keeps a long spray going if Microsoft's count goes down over time, which Microsoft doesn't document.
+
+## Spraying Okta
+
+Add `--okta` with the organization's Okta address to spray Okta instead of Microsoft 365. Everything else works the
+same way: pace, windows, pausing, resuming, reports.
+
+```bash
+cloudtempo run -u users.txt -p passwords.txt --okta example.okta.com -d example.com \
+  --lockout-threshold 5 --direct
+```
+
+- `--okta`: the address of their Okta sign-in page, for example `example.okta.com` or a custom domain like
+  `login.example.com`. Get it from the organization.
+- `--lockout-threshold N` (required): how many failed sign-ins their Okta password policy allows before it locks an
+  account. CloudTempo then never tries a user more than N-2 times within `--budget-window` (24 hours by default),
+  leaving 2 for the user's own typos. You can set a lower `--user-budget`, not a higher one.
+- `-d` is optional with Okta. If you give it, usernames without `@` get `@domain` added. Without it, usernames are
+  used exactly as written, since Okta usernames don't have to be email addresses.
+
+Things that are different with Okta:
+
+- **Okta usually hides lockouts.** By default it answers a locked account with the same "Authentication failed" as
+  a wrong password. CloudTempo only sees lockouts if the organization turned on "Show lock out failures" in its
+  password policy, and even then it may not on newer (Identity Engine) orgs. So the user budget is what keeps
+  accounts from locking. Set `--lockout-threshold` from the organization's lockout policy.
+- **Okta doesn't answer over IPv6,** so trevorproxy's IPv6 range can't reach it. Use `--direct`, or an IPv4 proxy
+  with `--proxy`. CloudTempo checks this before starting.
+- **Okta can block your IP.** Okta ThreatInsight can refuse sign-ins from addresses it doesn't trust. CloudTempo
+  treats HTTP 403 as an IP block: it pauses and tries those attempts again after you resume. The organization can
+  exclude your address from ThreatInsight.
+- **`--validate-users` doesn't work** (it uses Microsoft services). Build the user list from recon and confirmed
+  addresses, without the Teams check.
+- **Classic or Identity Engine.** The summary shows which one Okta reports. Okta reports this for any
+  `*.okta.com` name, even one with no organization behind it, so it can't tell you the address is right.
+- If the organization's Microsoft 365 sign-in sends users to Okta, the summary for a normal spray shows a
+  "federated" warning. Spray Okta directly with `--okta` instead.
+
+Okta responses:
+
+| Okta answer | Meaning | What CloudTempo does |
+|---|---|---|
+| `SUCCESS` | Correct password, no multi-factor authentication | Saves the password |
+| `MFA_REQUIRED`, `MFA_ENROLL`, `PASSWORD_EXPIRED`, `PASSWORD_WARN` | Correct password | Saves the password |
+| `LOCKED_OUT` | Account locked (only shown if the organization allows it) | Stops trying that user; counts toward `--max-lockouts` |
+| 401 "Authentication failed" | Wrong password, unknown user, or a hidden lockout | Continues |
+| 429 | Rate limited | Pauses |
+| 403 | Okta refused the source IP address | Pauses; tries the attempt again after you resume |
+| Anything else | Unknown | Stops trying that user and lists it in `review.txt` |
 
 ## Checking, pausing and stopping
 
@@ -305,14 +353,15 @@ cloudtempo run --resume -o cloudtempo-out
 You'll see the summary again, with the reason it stopped. Type `y` to continue.
 
 You can change these when resuming: `--limit`, `--wait`, `--delay`, `--jitter`, `--window`, `--tz`, `--days`,
-`--max-lockouts`, `--user-budget`, `--budget-window`, the proxy options, and the webhook options. For example, to
-slow down:
+`--max-lockouts`, `--user-budget`, `--budget-window`, `--lockout-threshold`, the proxy options, and the webhook
+options. For example, to slow down:
 
 ```bash
 cloudtempo run --resume -o cloudtempo-out --limit 1 --wait 30
 ```
 
-You can't change the users (`-u`) or the domain (`-d`). For those, start a new run in a new folder.
+You can't change the users (`-u`), the domain (`-d`) or the Okta org (`--okta`). For those, start a new run in a new
+folder.
 
 ### Using an edited password list
 
