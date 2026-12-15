@@ -91,12 +91,14 @@ Run these on the spray server.
    pipx install trevorspray --include-deps
    ```
 
-3. Download and install CloudTempo:
+3. Download CloudTempo into your home folder (this creates `~/CloudTempo`) and install it:
 
    ```bash
-   git clone https://github.com/Zer0PT2/CloudTempo.git
-   pipx install ./CloudTempo
+   git clone https://github.com/Zer0PT2/CloudTempo.git ~/CloudTempo
+   pipx install ~/CloudTempo
    ```
+
+   Keep the `~/CloudTempo` folder: you update from it later.
 
 4. Check that everything is found:
 
@@ -107,10 +109,14 @@ Run these on the spray server.
 
    All three paths should print, usually under `~/.local/bin`.
 
-To update CloudTempo later: `cd CloudTempo && git pull && pipx install --force .`
+To update CloudTempo later:
+
+```bash
+cd ~/CloudTempo && git pull && pipx install --force ~/CloudTempo
+```
 
 CloudTempo needs one Python package, [rich](https://github.com/Textualize/rich), for its screen output. pipx
-installs it automatically. You can also run CloudTempo without installing it: from the `CloudTempo` folder, run
+installs it automatically. You can also run CloudTempo without installing it: from the `~/CloudTempo` folder, run
 `python3 -m cloudtempo ...`. If rich isn't installed, you get plain text output instead.
 
 ## Set up the IPv6 proxy
