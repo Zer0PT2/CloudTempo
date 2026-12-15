@@ -5,10 +5,10 @@ import unittest
 from pathlib import Path
 
 from cloudtempo import classify as C
-from cloudtempo.cli import DEFAULTS, aggressive
+from cloudtempo.cli import DEFAULTS, aggressive, lockout_notes
 from cloudtempo.inputs import InputError, read_passwords, read_users
 from cloudtempo.ledger import TenantBusy, TenantLedger
-from cloudtempo.runner import build_spray_command
+from cloudtempo.runner import build_spray_command, estimate_seconds
 from cloudtempo.schedule import Window, parse_days
 
 ESC = "\x1b[1;38;5;"
@@ -30,6 +30,25 @@ class ClassifyTests(unittest.TestCase):
     def test_lockout(self):
         p = self.parse("ERRR", "bob@contoso.com:Winter2026! - AADSTS50053: Account appears to be locked.")
         self.assertEqual(p.outcome, C.LOCKED)
+
+    def test_lock_descriptions(self):
+        acct = self.parse("DBUG", "AADSTS50053: The account is locked, you've tried to sign in too many times "
+                                  "with an incorrect user ID or password. Trace ID: x")
+        temp = self.parse("DBUG", "AADSTS50053: Your account is temporarily locked to prevent unauthorized use.")
+        ip = self.parse("DBUG", "AADSTS50053: Sign-in was blocked because it came from an IP address with "
+                                "malicious activity")
+        self.assertEqual([x.kind for x in (acct, temp, ip)], ["lock_detail"] * 3)
+        self.assertEqual([x.detail for x in (acct, temp, ip)], [C.LOCK_ACCOUNT, C.LOCK_ACCOUNT, C.LOCK_IP])
+        self.assertEqual(self.parse("DBUG", "AADSTS50126: Error validating credentials").kind, "other")
+
+    def test_refine_lock(self):
+        line = "bob@contoso.com:Winter2026! - AADSTS50053: Account appears to be locked."
+        self.assertEqual(C.refine_lock(self.parse("ERRR", line), C.LOCK_IP).outcome, C.IP_BLOCKED)
+        self.assertEqual(C.refine_lock(self.parse("ERRR", line), C.LOCK_ACCOUNT).outcome, C.LOCKED)
+        # Unknown or ambiguous stays a lockout (the safe mistake).
+        self.assertEqual(C.refine_lock(self.parse("ERRR", line), C.LOCK_UNKNOWN).outcome, C.LOCKED)
+        self.assertEqual(C.refine_lock(self.parse("ERRR", line), C.LOCK_IP, ambiguous=True).outcome, C.LOCKED)
+        self.assertIn(C.IP_BLOCKED, C.RETRYABLE)
 
     def test_mfa_and_ca_are_valid(self):
         for code in ("50076", "50079", "50158", "53003", "50055", "530031", "90072", "50131"):
@@ -157,6 +176,17 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--threads") + 1], "1")
         self.assertEqual(cmd[cmd.index("--delay") + 1], "9")
         self.assertEqual(cmd[cmd.index("--proxy") + 1], "socks5://127.0.0.1:1080")
+
+    def test_verbose_always_on(self):
+        self.assertIn("-v", build_spray_command(dict(DEFAULTS), ["trevorspray"], "u.txt", "p.txt"))
+
+    def test_budget_estimate_and_note(self):
+        cfg = dict(DEFAULTS)
+        self.assertTrue(lockout_notes(cfg, 12))
+        self.assertEqual(lockout_notes(cfg, 9), [])
+        self.assertEqual(lockout_notes(dict(cfg, user_budget=5), 12), [])
+        # 12 passwords at 5 per 24 h needs at least two full windows.
+        self.assertGreaterEqual(estimate_seconds(dict(cfg, user_budget=5), 10, 12), 2 * 24 * 3600)
 
     def test_aggressive(self):
         self.assertEqual(aggressive(dict(DEFAULTS)), [])

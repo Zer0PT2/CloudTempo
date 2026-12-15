@@ -33,12 +33,13 @@ UNCERTAIN = "uncertain"      # may have been sent; result unknown
 THROTTLED = "throttled"      # Microsoft is rate limiting the source
 TENANT_ERROR = "tenant_error"  # wrong domain / no tenant: stop everything
 SKIPPED_PRIOR = "skipped_prior"  # trevorspray refused: pair already tried earlier
+IP_BLOCKED = "ip_blocked"    # AADSTS50053 for a flagged source IP, not an account lockout
 
 DROP_USER_OUTCOMES = {NONEXISTENT, DISABLED, NO_PASSWORD}
 # Outcomes that are not authentication attempts against the account.
 NOT_AN_ATTEMPT = {SKIPPED_PRIOR}
 # Pair outcomes that may be retried on a later invocation.
-RETRYABLE = {THROTTLED}
+RETRYABLE = {THROTTLED, IP_BLOCKED}
 
 # code -> (outcome, short description)
 CODE_TABLE = {
@@ -81,10 +82,46 @@ CODE_TABLE = {
 
 EXPIRED_CODES = {"50055", "50144"}
 
+# AADSTS50053 (IdsLocked) means one of two things.  trevorspray prints the same
+# summary for both, but with -v it logs Microsoft's error_description first:
+#   account:  "The account is locked, you've tried to sign in too many times..."
+#             "Your account is temporarily locked to prevent unauthorized use..."
+#   source:   "Sign-in was blocked because it came from an IP address with malicious activity"
+LOCK_IP_RE = re.compile(r"IP address|malicious activity", re.I)
+LOCK_ACCOUNT_RE = re.compile(r"\blocked\b|too many times", re.I)
+LOCK_ACCOUNT, LOCK_IP, LOCK_UNKNOWN = "account", "ip", ""
+
+
+def lock_kind(description: str) -> str:
+    """Which AADSTS50053 this is, from Microsoft's error_description."""
+    if LOCK_IP_RE.search(description):
+        return LOCK_IP
+    if LOCK_ACCOUNT_RE.search(description):
+        return LOCK_ACCOUNT
+    return LOCK_UNKNOWN
+
+
+def refine_lock(p: "Parsed", kind: str, ambiguous: bool = False) -> "Parsed":
+    """Turn a 50053 result into IP_BLOCKED or a described LOCKED.
+
+    Anything unclear (no description, or two different 50053s queued at once)
+    stays LOCKED: quarantining a user is the safe mistake.
+    """
+    if p.code != "AADSTS50053":
+        return p
+    if kind == LOCK_IP and not ambiguous:
+        p.outcome = IP_BLOCKED
+        p.detail = "Sign-in blocked: Microsoft flagged the source IP (not an account lockout)"
+    elif kind == LOCK_ACCOUNT:
+        p.detail = "Account locked (Smart Lockout)"
+    else:
+        p.detail = "Account locked or IP blocked (could not tell which; treated as a lockout)"
+    return p
+
 
 @dataclass
 class Parsed:
-    kind: str                 # result|skipped|web_error|started|finished|init_failed|tool_error|lockout_prompt|enum|other
+    kind: str                 # result|skipped|lock_detail|web_error|started|finished|init_failed|tool_error|lockout_prompt|enum|other
     text: str                 # ANSI-stripped message
     level: str = ""
     user: str = ""
@@ -136,6 +173,10 @@ def parse_spray_line(line: str, password: str, users: Iterable[str]) -> Parsed:
     """Parse one trevorspray output line produced while spraying ``password``."""
     level, text = _split_level(line)
     users = users if isinstance(users, (set, frozenset, dict)) else set(users)
+
+    if level == "DBUG" and text.startswith("AADSTS50053"):
+        # Microsoft's full error_description, logged just before the result line.
+        return Parsed("lock_detail", text, level, code="AADSTS50053", detail=lock_kind(text))
 
     if text.startswith("Already tried ") and text.endswith(", skipping."):
         body = text[len("Already tried "): -len(", skipping.")]

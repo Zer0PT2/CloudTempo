@@ -72,7 +72,8 @@ def summary(data: Dict) -> Dict:
         "passwords": len(order),
         "passwords_done": sum(1 for i in order if prog[i]["status"] == "done"),
         "pace": {"limit": cfg["limit"], "wait_minutes": cfg["wait"], "delay_seconds": cfg["delay"],
-                 "jitter_seconds": cfg.get("jitter", 0), "max_lockouts": cfg.get("max_lockouts", 4)},
+                 "jitter_seconds": cfg.get("jitter", 0), "max_lockouts": cfg.get("max_lockouts", 4),
+                 "user_budget": cfg.get("user_budget", 0), "budget_window_hours": cfg.get("budget_window", 24)},
         "window": cfg.get("window"),
         "counters": data["counters"],
         "created": data["created"],
@@ -117,7 +118,8 @@ def render_html(data: Dict, events: List[Dict]) -> str:
         return f"<table><thead><tr>{head}</tr></thead><tbody>{body or '<tr><td colspan=99>None</td></tr>'}</tbody></table>"
 
     stats = [("Status", s["status"] + (f" ({s['pause_reason']})" if s["pause_reason"] else "")),
-             ("Valid", c["valid"]), ("Locked", c["locked"]), ("Review", c["review"]),
+             ("Valid", c["valid"]), ("Locked", c["locked"]), ("IP blocked", c.get("ip_blocked", 0)),
+             ("Review", c["review"]),
              ("Attempts", c["attempts"]), ("Passwords", f"{s['passwords_done']}/{s['passwords']}"),
              ("Users", s["users"]), ("Pace", f"{cfg['limit']} per {cfg['wait']:g} min, {cfg['delay']:g}s delay")]
     tiles = "".join(f"<div class=tile><div class=k>{e(k)}</div><div class=v>{e(str(v))}</div></div>"

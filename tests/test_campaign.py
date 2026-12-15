@@ -108,6 +108,49 @@ class DryRunTests(Base):
         self.assertEqual(len(st["pairs"]["user6@contoso.com"]), len(PASSWORDS))
         self.assertEqual(len(st["pairs"]["user1@contoso.com"]), 1)
 
+    def test_ip_block_pauses_without_quarantine(self):
+        scenario = {"user3:Winter2026!": "50053IP"}
+        r = self.run_cli("--wait", "0", scenario=scenario)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual((st["status"], st["pause_reason"]), ("paused", "ip_blocked"))
+        self.assertEqual(st["counters"]["ip_blocked"], 1)
+        self.assertEqual(st["counters"]["locked"], 0)
+        self.assertNotIn("user3@contoso.com", st["excluded"])
+        self.assertTrue((self.out / "ip-blocked.txt").exists())
+        # Resume after "changing egress": the blocked pair is tried again.
+        r2 = self.run_cli("--resume", "--wait", "0", users=False)
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        st = self.state()
+        self.assertEqual(st["pairs"]["user3@contoso.com"]["0"]["status"], "failed")
+        self.assertEqual(st["counters"]["locked"], 0)
+
+    def test_account_lock_and_undescribed_50053_quarantine(self):
+        scenario = {"user2:Winter2026!": "50053", "user4:Winter2026!": "50053?"}
+        r = self.run_cli("--wait", "0", scenario=scenario)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual(st["counters"]["locked"], 2)
+        self.assertEqual(st["excluded"]["user2@contoso.com"]["detail"], "Account locked (Smart Lockout)")
+        self.assertIn("could not tell", st["excluded"]["user4@contoso.com"]["detail"])
+
+    def test_user_budget_holds_users(self):
+        r = self.run_cli("--limit", "2", "--wait", "30", "--user-budget", "4", "--budget-window", "24")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("User budget", r.stdout)
+        st = self.state()
+        self.assertEqual(st["counters"]["attempts"], len(USERS) * len(PASSWORDS))
+        for user, pairs in st["pairs"].items():
+            times = sorted(rec["ts"] for rec in pairs.values())
+            for t in times:
+                self.assertLessEqual(len([x for x in times if t <= x < t + 24 * 3600]), 4,
+                                     f"{user} got >4 attempts in 24 h")
+
+    def test_budget_smaller_than_limit_rejected(self):
+        r = self.run_cli("--limit", "3", "--user-budget", "2")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--user-budget", r.stdout + r.stderr)
+
     def test_scattered_lockouts_trip_growth_guard(self):
         # Lockouts separated by normal failures never form a streak of 5 but still grow the history.
         scenario = {"user1:Winter2026!": "50053", "user3:Winter2026!": "50053", "user5:Winter2026!": "50053",

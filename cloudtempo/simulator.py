@@ -6,7 +6,8 @@ It never touches the network.
 
 Scenario (optional) comes from the CLOUDTEMPO_SIM_SCENARIO environment
 variable as JSON, mapping ``"user:password"``, ``"user"`` or ``"*:password"``
-to an AADSTS code (``"50076"``), ``"200"`` for a token, ``"WEBERR"`` for a
+to an AADSTS code (``"50076"``), ``"50053IP"`` for a blocked source IP,
+``"50053?"`` for a 50053 without a description, ``"200"`` for a token, ``"WEBERR"`` for a
 network error, ``"HANG"`` to go silent, or ``"CRASH"`` to exit abruptly.
 Everything else returns AADSTS50126.  Enumeration uses ``"enum:user": false``.
 """
@@ -29,7 +30,14 @@ MESSAGES = {
     "53003": "AADSTS53003: Valid credential, but access blocked by Conditional Access policies.",
     "50128": "AADSTS50128: Tenant for account doesn't exist.",
 }
-LEVEL = {"SUCC": "\033[1;38;5;118m[SUCC]\033[0m", "ERRR": "\033[1;38;5;196m[ERRR]\033[0m",
+# Microsoft's error_description, which trevorspray logs at DEBUG level with -v.
+DESCRIPTIONS = {
+    "50126": "AADSTS50126: Error validating credentials due to invalid username or password.",
+    "50053": "AADSTS50053: The account is locked, you've tried to sign in too many times with an incorrect "
+             "user ID or password.",
+    "50053IP": "AADSTS50053: Sign-in was blocked because it came from an IP address with malicious activity",
+}
+LEVEL = {"DBUG": "\033[1;38;5;242m[DBUG]\033[0m", "SUCC": "\033[1;38;5;118m[SUCC]\033[0m", "ERRR": "\033[1;38;5;196m[ERRR]\033[0m",
          "WARN": "\033[1;38;5;208m[WARN]\033[0m", "INFO": "\033[1;38;5;69m[INFO]\033[0m"}
 VALID_CODES = {"200", "50076", "50079", "50055", "53003", "50158", "50131", "90072", "530031"}
 
@@ -60,6 +68,7 @@ def main(argv=None) -> int:
     p.add_argument("-nl", "--no-loot", action="store_true")
     p.add_argument("-6", "--prefer-ipv6", action="store_true")
     p.add_argument("--random-useragent", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true")
     args, _unknown = p.parse_known_args(argv)
 
     scenario = json.loads(os.environ.get("CLOUDTEMPO_SIM_SCENARIO", "{}") or "{}")
@@ -104,11 +113,15 @@ def main(argv=None) -> int:
                     out("SUCC", f"{user}:{pw} - ")
                 elif code in VALID_CODES:
                     out("SUCC", f"{user}:{pw} - {MESSAGES.get(code, 'AADSTS' + code + ': valid')}")
-                elif code == "50053":
-                    out("ERRR", f"{user}:{pw} - {MESSAGES[code]}")
+                elif code in ("50053", "50053IP", "50053?"):
+                    if args.verbose and code in DESCRIPTIONS:
+                        out("DBUG", DESCRIPTIONS[code] + " Trace ID: 00000000-0000-0000-0000-000000000000")
+                    out("ERRR", f"{user}:{pw} - {MESSAGES['50053']}")
                 elif code in ("50034", "50128"):
                     out("INFO", f"{user}:{pw} - {MESSAGES[code]}")
                 elif code == "50126" or code == "50057":
+                    if args.verbose and code in DESCRIPTIONS:
+                        out("DBUG", DESCRIPTIONS[code])
                     out("WARN", f"{user}:{pw} - {MESSAGES[code]}")
                 else:
                     out("INFO", f"{user}:{pw} - HTTP 400: Got an error we haven't seen yet: "

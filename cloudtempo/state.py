@@ -81,7 +81,7 @@ class RunState:
             "pairs": {},
             "excluded": {},
             "counters": {"attempts": 0, "valid": 0, "locked": 0, "review": 0, "invalid": 0,
-                         "uncertain": 0, "skipped_prior": 0, "throttled": 0},
+                         "uncertain": 0, "skipped_prior": 0, "throttled": 0, "ip_blocked": 0},
             "findings": [],
             "lockouts": [],
             "runs": [],
@@ -102,6 +102,7 @@ class RunState:
             raise StateError(f"{path} is not a compatible CloudTempo state file")
         if len(data.get("password_progress", [])) != len(data.get("passwords", [])):
             raise StateError(f"{path} is inconsistent (password progress)")
+        data.setdefault("counters", {}).setdefault("ip_blocked", 0)   # older runs lack it
         return cls(Path(outdir), data)
 
     # -- locking ------------------------------------------------------------

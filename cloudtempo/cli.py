@@ -17,7 +17,7 @@ from typing import Dict, List, Optional
 
 from . import __version__
 from .inputs import InputError, read_passwords, read_users
-from .ledger import TenantBusy, TenantLedger
+from .ledger import RETENTION_SECONDS, TenantBusy, TenantLedger
 from .notify import Notifier
 from .reports import write_reports
 from .runner import (MSOL_HOST_V4, MSOL_HOST_V6, Campaign, build_spray_command, estimate_seconds,
@@ -33,10 +33,11 @@ from .passwords import build_passwords, read_term_sections, recon_defaults
 from .recon import run_recon
 
 TEAM_LIMIT, TEAM_WAIT, TEAM_DELAY = 2, 30.0, 9.0
+ENTRA_LOCKOUT_THRESHOLD = 10   # Entra Smart Lockout default (3 in US Government tenants)
 DEFAULTS = {
     "limit": TEAM_LIMIT, "wait": TEAM_WAIT, "delay": TEAM_DELAY, "jitter": 0.0, "timeout": 10.0,
     "proxy": "socks5://127.0.0.1:1080", "subnet": None, "interface": None, "direct": False,
-    "ipv6": True, "random_useragent": True, "max_lockouts": 4,
+    "ipv6": True, "random_useragent": True, "max_lockouts": 4, "user_budget": 0, "budget_window": 24.0,
     "window": None, "tz": None, "days": None,
     "validate_users": None, "validate_delay": 1.0,
     "webhook": None, "webhook_format": "slack", "webhook_secrets": False,
@@ -45,8 +46,7 @@ DEFAULTS = {
 }
 # Settings an operator may change when resuming (e.g. the client changed the authorized pace).
 RESUME_OVERRIDABLE = [
-    "limit", "wait", "delay", "jitter", "timeout", "proxy", "subnet", "interface", "direct", "ipv6",
-    "random_useragent", "max_lockouts", "window", "tz", "days", "webhook", "webhook_format",
+    "limit", "wait", "delay", "jitter", "timeout", "proxy", "subnet", "interface", "direct", "ipv6", "random_useragent", "max_lockouts", "user_budget", "budget_window", "window", "tz", "days", "webhook", "webhook_format",
     "webhook_secrets", "engagement", "trevorspray_path", "tool_error_limit", "network_retry_wait", "silence_timeout", "verbose",
 ]
 
@@ -95,6 +95,10 @@ def build_parser() -> argparse.ArgumentParser:
     g = r.add_argument_group("safety")
     g.add_argument("--max-lockouts", type=int, default=None,
                    help="pause after more than N different users lock back-to-back (default 4)")
+    g.add_argument("--user-budget", type=int, default=None, metavar="N",
+                   help="at most N attempts per user in any --budget-window (default off; 0 turns it off)")
+    g.add_argument("--budget-window", type=float, default=None, metavar="HOURS",
+                   help="length of the --user-budget window in hours (default 24)")
     g.add_argument("--validate-users", choices=["onedrive", "seamless_sso", "teams_photo"], default=None,
                    help="confirm usernames with trevorspray enumeration first (no passwords sent)")
     g.add_argument("--dry-run", action="store_true", help="simulate the whole run; sends nothing")
@@ -275,6 +279,12 @@ def validate_config(cfg: Dict) -> Optional[Window]:
         raise CliError("--max-lockouts cannot be negative")
     if cfg["tool_error_limit"] < 1 or cfg["silence_timeout"] <= 0 or cfg.get("network_retry_wait", 60) < 0:
         raise CliError("--tool-error-limit and --silence-timeout must be positive")
+    if cfg.get("user_budget", 0) < 0:
+        raise CliError("--user-budget cannot be negative")
+    if not 0 < cfg.get("budget_window", 24) <= RETENTION_SECONDS / 3600:
+        raise CliError(f"--budget-window must be between 0 and {RETENTION_SECONDS // 3600} hours")
+    if cfg.get("user_budget") and cfg["user_budget"] < cfg["limit"]:
+        raise CliError("--user-budget is smaller than --limit; no group could ever finish")
     modes = sum(bool(x) for x in (cfg.get("proxy") and not cfg.get("direct"), cfg.get("subnet"), cfg.get("direct")))
     if modes != 1:
         raise CliError("choose exactly one of --proxy, --subnet, or --direct")
@@ -304,6 +314,14 @@ def aggressive(cfg: Dict) -> List[str]:
     if cfg.get("direct"):
         notes.append("--direct sprays from this host's own IP address (no proxy rotation)")
     return notes
+
+
+def lockout_notes(cfg: Dict, remaining_passwords: int) -> List[str]:
+    """Warn when the plan is likely to run into Entra Smart Lockout."""
+    if cfg.get("user_budget") or remaining_passwords < ENTRA_LOCKOUT_THRESHOLD:
+        return []
+    return [f"{remaining_passwords} passwords per user and no --user-budget: Entra Smart Lockout locks an "
+            f"account after {ENTRA_LOCKOUT_THRESHOLD} failed sign-ins by default, whatever the source IP"]
 
 
 def check_proxy(proxy: str, ipv6: bool = True) -> str:
@@ -374,7 +392,10 @@ def summary_rows(cfg: Dict, data: Dict, window: Optional[Window], realm: str, ou
         ("Pace", f"{cfg['limit']} password(s) per group, then wait {cfg['wait']:g} min"),
         ("Request delay", f"{cfg['delay']:g}s between requests" + (f" + up to {cfg['jitter']:g}s jitter"
                                                                    if cfg.get("jitter") else "")),
-        ("Lockouts", f"quarantine each locked user; pause after {cfg['max_lockouts'] + 1} back-to-back"),
+        ("User budget", f"at most {cfg['user_budget']} attempts per user in any {cfg['budget_window']:g} h"
+         if cfg.get("user_budget") else "off"),
+        ("Lockouts", f"quarantine each locked user; pause after {cfg['max_lockouts'] + 1} back-to-back; "
+                     "pause on the first IP block"),
         ("Window", window.describe() if window else "none (any time)"),
         ("-", ""),
         ("Egress", egress),
@@ -496,7 +517,8 @@ def cmd_run(args) -> int:
 
     rows = summary_rows(cfg, data, window, realm, outdir, resume=bool(args.resume), list_change=list_change,
                         proxy_note=proxy_note)
-    notes = aggressive(cfg)
+    done, total = RunState(outdir, data).progress_counts()
+    notes = aggressive(cfg) + lockout_notes(cfg, total - done)
     ui.summary("CloudTempo " + ("resume" if args.resume else "spray") + " summary", rows, notes)
     if not args.yes:
         ok = confirm("Type 'yes' to start: ", "yes", ui) if notes else confirm("Start? [y/N] ", "y", ui)
@@ -586,7 +608,8 @@ def show_final(ui, state: RunState, clock) -> None:
     done, total = state.progress_counts()
     rows = [("Status", status + (f" - {d['pause_detail']}" if d.get("pause_detail") else "")),
             ("Passwords", f"{done}/{total} done"),
-            ("Results", f"{c['valid']} valid, {c['locked']} locked, {c['review']} to review, "
+            ("Results", f"{c['valid']} valid, {c['locked']} locked, {c.get('ip_blocked', 0)} IP-blocked, "
+                        f"{c['review']} to review, "
                         f"{c['invalid']} invalid users, {c['attempts']} attempts"),
             ("This run", fmt_duration(elapsed)),
             ("Output", str(state.dir))]
@@ -625,7 +648,8 @@ def cmd_status(args) -> int:
     print(f"  Progress   : {s['passwords_done']}/{s['passwords']} passwords, {c['attempts']} attempts")
     print(f"  Pace       : {s['pace']['limit']} per {s['pace']['wait_minutes']:g} min, "
           f"{s['pace']['delay_seconds']:g}s delay")
-    print(f"  Results    : {c['valid']} valid, {c['locked']} locked, {c['review']} review, "
+    print(f"  Results    : {c['valid']} valid, {c['locked']} locked, {c.get('ip_blocked', 0)} IP-blocked, "
+          f"{c['review']} review, "
           f"{c['invalid']} invalid users, {c['uncertain']} uncertain")
     print(f"  Control    : PAUSE={'yes' if flags['pause'] else 'no'} STOP={'yes' if flags['stop'] else 'no'}")
     for f in d["findings"]:

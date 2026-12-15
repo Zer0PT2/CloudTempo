@@ -359,10 +359,14 @@ class _Bar:
         counts = Text.assemble(
             ("  ✔ ", "bold green"), (f"{c.get('valid', 0)} valid", "green"),
             ("   🔒 ", ""), (f"{c.get('locked', 0)} locked", "red" if c.get("locked") else ""),
+        )
+        if c.get("ip_blocked"):
+            counts.append_text(Text.assemble(("   🚫 ", ""), (f"{c['ip_blocked']} IP-blocked", "red")))
+        counts.append_text(Text.assemble(
             ("   ⚠ ", "yellow"), (f"{c.get('review', 0)} review", "yellow" if c.get("review") else ""),
             ("   👤 ", ""), (f"{st.users_left} users left", ""),
             ("   ↗ ", "dim"), (f"{c.get('attempts', 0)} attempts", "dim"),
-        )
+        ))
         timing = Text.assemble(
             ("  ⏱ ", "dim"), (f"{fmt_duration(elapsed)} elapsed", "dim"),
             ("   🏁 ", "dim"), (f"ETA {_when(eta, self.ui.tz)}" if eta else "ETA -", "dim"),

@@ -26,15 +26,16 @@ audits. CloudTempo brings the same approach to Microsoft 365 and includes AuthTe
 4. [Set up the IPv6 proxy](#set-up-the-ipv6-proxy)
 5. [Your first spray](#your-first-spray)
 6. [Choosing the pace](#choosing-the-pace)
-7. [Checking, pausing and stopping](#checking-pausing-and-stopping)
-8. [Resuming a spray](#resuming-a-spray)
-9. [Building the user list](#building-the-user-list)
-10. [Building the password list](#building-the-password-list)
-11. [Files CloudTempo creates](#files-cloudtempo-creates)
-12. [What each Microsoft response means](#what-each-microsoft-response-means)
-13. [Troubleshooting](#troubleshooting)
-14. [Limits](#limits)
-15. [Credits](#credits)
+7. [Long sprays and Smart Lockout](#long-sprays-and-smart-lockout)
+8. [Checking, pausing and stopping](#checking-pausing-and-stopping)
+9. [Resuming a spray](#resuming-a-spray)
+10. [Building the user list](#building-the-user-list)
+11. [Building the password list](#building-the-password-list)
+12. [Files CloudTempo creates](#files-cloudtempo-creates)
+13. [What each Microsoft response means](#what-each-microsoft-response-means)
+14. [Troubleshooting](#troubleshooting)
+15. [Limits](#limits)
+16. [Credits](#credits)
 
 ## How it works
 
@@ -150,6 +151,10 @@ checks that the proxy is running and can reach Microsoft.
 If you don't have an IPv6 range, add `--direct` to spray from the server's own address. Microsoft is then more likely
 to block the attempts.
 
+Microsoft can also block a source IP address it thinks is attacking. Every attempt from that address then fails with
+code `50053`, the same code as a locked account. CloudTempo tells the two apart (see
+[What each Microsoft response means](#what-each-microsoft-response-means)) and pauses when your IP is blocked.
+
 ## Your first spray
 
 1. **Make a users file**, one email address per line:
@@ -198,6 +203,8 @@ the output isn't a terminal, for example when you redirect it to a file.
 | `--delay SECONDS` | Pause between individual login attempts | `9` |
 | `--jitter SECONDS` | Random extra pause added to each delay, so the timing isn't regular | `0` |
 | `--max-lockouts N` | Pause the spray after more than N different users lock in a row | `4` |
+| `--user-budget N` | Never try a user more than N times within `--budget-window` | off |
+| `--budget-window HOURS` | The time span for `--user-budget` (up to 336 hours) | `24` |
 | `--window 08:00-17:00` | Only spray between these times (`business-hours` and `off-hours` also work) | any time |
 | `--tz America/New_York` | Time zone for `--window` (cloud servers usually run on UTC) | server time |
 | `--days mon-fri` | Only spray on these days | every day |
@@ -222,7 +229,32 @@ cloudtempo run -u users.txt -p passwords.txt -d example.com \
 CloudTempo also keeps a history of attempts for each domain, outside the output folder
 (`~/.local/state/cloudtempo/`). It refuses to try any user more than `--limit` times within `--wait` minutes, even
 across separate runs on the same server, and it won't run two sprays against the same domain at once on that
-server.
+server. `--user-budget` uses the same history.
+
+## Long sprays and Smart Lockout
+
+Microsoft Entra Smart Lockout locks an account after 10 failed sign-ins by default (3 in US Government tenants). The
+organization can set a lower number. What Microsoft documents:
+
+- The count is per account. Changing your IP address doesn't reset it.
+- The lock lasts 60 seconds at first and gets longer each time it happens again.
+- Once an account has been locked, each further failed sign-in locks it again.
+- Trying the same wrong password again doesn't add to the count.
+- Microsoft doesn't say whether, or after how long, the failed count goes back to zero.
+
+So with the default pace, expect lockouts somewhere after the 10th password for each user. The summary warns you
+when a run has 10 or more passwords left and no `--user-budget`.
+
+`--user-budget` holds each user once they've had N attempts within `--budget-window` hours, then continues when the
+oldest attempt is older than the window. For example, at most 5 attempts per user per day:
+
+```bash
+cloudtempo run -u users.txt -p passwords.txt -d example.com --user-budget 5 --budget-window 24
+```
+
+This only keeps a long spray going if Microsoft's count goes down over time. Because that isn't documented, try it on
+your own test tenant first. Spray a test account with the budget you plan to use for a few days and see whether it
+ever locks. If it does, use a smaller budget or a longer window.
 
 ## Checking, pausing and stopping
 
@@ -259,6 +291,7 @@ cloudtempo status -o cloudtempo-out
 | `paused (lockout_streak)` or `paused (lockout_growth)` | Accounts locked (listed in `locked-out.txt`) | Tell your contact at the organization. Consider a slower pace or a lower `--max-lockouts` |
 | `paused (unrecognized)` | Microsoft sent responses CloudTempo doesn't know | Look at the codes in `review.txt` |
 | `paused (throttled)` | Microsoft is rate limiting you | Wait at least an hour, then resume more slowly |
+| `paused (ip_blocked)` | Microsoft blocked the IP address you spray from. The accounts are fine | Change the address, for example a new IPv6 range for trevorproxy. The blocked attempts are tried again |
 | `paused (network)`, `(silence)` or `(exit)` | Problem with the proxy or trevorspray | Check the trevorproxy window and `cloudtempo-out/cloudtempo.log` |
 | `error` | Wrong domain, or no Microsoft 365 tenant | Fix the domain and start a new run |
 | `complete` | All passwords tried | Nothing, or add passwords (below) |
@@ -272,7 +305,8 @@ cloudtempo run --resume -o cloudtempo-out
 You'll see the summary again, with the reason it stopped. Type `y` to continue.
 
 You can change these when resuming: `--limit`, `--wait`, `--delay`, `--jitter`, `--window`, `--tz`, `--days`,
-`--max-lockouts`, the proxy options, and the webhook options. For example, to slow down:
+`--max-lockouts`, `--user-budget`, `--budget-window`, the proxy options, and the webhook options. For example, to
+slow down:
 
 ```bash
 cloudtempo run --resume -o cloudtempo-out --limit 1 --wait 30
@@ -453,6 +487,7 @@ They're readable only by your user; store and delete them according to your agre
 |---|---|
 | `creds.txt` | Valid passwords found, with Microsoft's reason code |
 | `locked-out.txt` | Users that reported a lockout |
+| `ip-blocked.txt` | Attempts Microsoft refused because of the source IP address (these are tried again) |
 | `invalid-users.txt` | Users that don't exist, are disabled, or have no password |
 | `review.txt` | Responses CloudTempo didn't recognize |
 | `results.csv`, `results.json` | Every user and password tried, and the result |
@@ -469,10 +504,14 @@ CloudTempo exits with code `0` when finished, `2` when stopped or paused (resuma
 
 Microsoft answers each login attempt with an `AADSTS` code. CloudTempo treats them like this:
 
+`50053` has two meanings. CloudTempo runs trevorspray with `-v` so that Microsoft's full error message is logged, and
+uses it to tell them apart. If the message is missing or unclear, CloudTempo treats it as a locked account.
+
 | Code | Meaning | What CloudTempo does |
 |---|---|---|
 | `50126`, `50064` | Wrong password | Continues |
-| `50053` | Account locked (Microsoft Smart Lockout) | Stops trying that user; counts toward `--max-lockouts` |
+| `50053`, account locked | Smart Lockout locked the account | Stops trying that user; counts toward `--max-lockouts` |
+| `50053`, IP blocked | Microsoft blocked the source IP address, not the account | Keeps the user, pauses the spray, tries the attempt again after you resume |
 | `50076`, `50079`, `50072`, `50074`, `50158` | Correct password; multi-factor authentication required | Saves the password |
 | `53000` to `53004`, `530031`, `50097`, `50105`, `65001`, `90072`, `50131` | Correct password; blocked by an access policy | Saves the password |
 | `50055`, `50144` | Correct password, but it has expired | Saves the password |
