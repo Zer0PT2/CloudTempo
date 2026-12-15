@@ -296,6 +296,8 @@ class LiveStubTests(Base):
         self.assertLessEqual(len(st["events"]), 3)
         self.assertEqual(st["current"]["users_total"], len(USERS))
         self.assertEqual(st["users_left"], len(USERS))
+        self.assertEqual(st["pace"]["max_lockouts"], 4)
+        self.assertEqual(st["pace"]["jitter_seconds"], 0)
         self.ctl("stop")
         p.communicate(timeout=60)
         runs = self.ctl_json("list", "--json", "--no-scan")
