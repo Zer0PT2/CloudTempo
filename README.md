@@ -133,12 +133,12 @@ it running for the whole spray.
    ```
 
 2. Find your IPv6 /64 range. It's shown in your VPS provider's control panel (on Linode: **Network → IP Addresses**,
-   the line marked "Range"). It looks like `2600:3c03:e000:7ed::/64`.
+   the line marked "Range"). It looks like `2001:db8:1234:5678::/64`.
 
 3. Start trevorproxy with your range and network interface (usually `eth0`):
 
    ```bash
-   sudo trevorproxy subnet -s 2600:3c03:e000:7ed::/64 -i eth0
+   sudo trevorproxy subnet -s 2001:db8:1234:5678::/64 -i eth0
    ```
 
    You should see `Listening on socks5://127.0.0.1:1080`. Leave this window open.
