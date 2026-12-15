@@ -13,6 +13,30 @@ class PlainTests(unittest.TestCase):
         self.assertIsInstance(U.make_ui(RealClock()), U.PlainUI)          # stdout is not a tty under unittest
         self.assertFalse(U.make_ui(RealClock(), plain=True).rich)
 
+    def test_theme_choice(self):
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"CLOUDTEMPO_THEME": "", "COLORFGBG": ""}):
+            self.assertEqual(U.pick_theme(), "dark")
+            self.assertEqual(U.pick_theme("light"), "light")
+        with mock.patch.dict(os.environ, {"CLOUDTEMPO_THEME": "", "COLORFGBG": "0;15"}):
+            self.assertEqual(U.pick_theme(), "light")
+            self.assertEqual(U.pick_theme("dark"), "dark")                # --theme wins
+        with mock.patch.dict(os.environ, {"CLOUDTEMPO_THEME": "light", "COLORFGBG": "15;0"}):
+            self.assertEqual(U.pick_theme(), "light")                    # env var beats the terminal hint
+        self.assertEqual(set(U.THEMES["dark"]), set(U.THEMES["light"]))   # every style exists in both
+
+    def test_plain_colours_follow_theme(self):
+        class Tty(io.StringIO):
+            def isatty(self):
+                return True
+        out = Tty()
+        import os
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"NO_COLOR": ""}):
+            U.PlainUI(RealClock(), stream=out, theme="light").warn("x")
+        self.assertIn("\033[38;5;94m", out.getvalue())
+
     def test_plain_celebrate_and_sad(self):
         out = io.StringIO()
         p = U.PlainUI(RealClock(), stream=out)

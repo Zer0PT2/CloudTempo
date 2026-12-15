@@ -6,6 +6,9 @@ PlainUI: timestamped text lines.  Used when output is not a terminal (piped,
 logged, run from a script), with ``--plain``, or if ``rich`` is not installed.
 
 Both write the same plain lines to the audit log through ``sink``.
+
+Colours come from a dark or a light palette (``--theme``, ``CLOUDTEMPO_THEME``,
+or the terminal's ``COLORFGBG`` when it sets one).
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ try:  # rich is optional at runtime; installs pull it in
     from rich.rule import Rule
     from rich.table import Table
     from rich.text import Text
+    from rich.theme import Theme
     HAVE_RICH = True
 except ImportError:  # pragma: no cover - exercised only without rich
     HAVE_RICH = False
@@ -62,18 +66,64 @@ SAD_LINES = [
     "Every guess bounced. Tell them their users did well.",
 ]
 CONFETTI = "*+·•✦✧°✶"
-CONFETTI_COLORS = ["bright_magenta", "bright_yellow", "bright_cyan", "bright_green", "bright_red", "bright_blue"]
+
+# Named styles, one palette for dark terminal backgrounds and one for light ones.
+# Light colours are dark enough to read on white (no white, yellow or "dim" text).
+THEMES = {
+    "dark": {
+        "ct.info": "cyan", "ct.good": "bold green", "ct.good.text": "green", "ct.warn": "yellow",
+        "ct.warn.bold": "bold yellow", "ct.bad": "bold red", "ct.bad.text": "red", "ct.spray": "bold blue",
+        "ct.dim": "dim", "ct.key": "bold cyan", "ct.cloud": "bold white", "ct.rain": "bold bright_cyan",
+        "ct.title": "bold blue", "ct.dry": "bold magenta", "ct.user": "bold white", "ct.password": "bold bright_magenta",
+        "ct.password.bar": "magenta", "ct.nomfa": "bright_yellow", "ct.nomfa.bold": "bold bright_yellow",
+        "ct.found": "bold bright_green", "ct.found.border": "bright_green", "ct.border": "blue",
+        "ct.border.bad": "red", "ct.border.ok": "green", "ct.border.warn": "yellow", "ct.bar": "blue",
+        "ct.bar.overall": "cyan",
+    },
+    "light": {
+        "ct.info": "#005f87", "ct.good": "bold #007700", "ct.good.text": "#007700", "ct.warn": "#875f00",
+        "ct.warn.bold": "bold #875f00", "ct.bad": "bold #c00000", "ct.bad.text": "#c00000", "ct.spray": "bold #0040b0",
+        "ct.dim": "#5f5f5f", "ct.key": "bold #005f87", "ct.cloud": "bold #4e4e4e", "ct.rain": "bold #0087af",
+        "ct.title": "bold #0040b0", "ct.dry": "bold #8700af", "ct.user": "bold", "ct.password": "bold #8700af",
+        "ct.password.bar": "#8700af", "ct.nomfa": "#875f00", "ct.nomfa.bold": "bold #875f00",
+        "ct.found": "bold #007700", "ct.found.border": "#007700", "ct.border": "#0040b0",
+        "ct.border.bad": "#c00000", "ct.border.ok": "#007700", "ct.border.warn": "#875f00", "ct.bar": "#0040b0",
+        "ct.bar.overall": "#005f87",
+    },
+}
+CONFETTI_COLORS = {
+    "dark": ["bright_magenta", "bright_yellow", "bright_cyan", "bright_green", "bright_red", "bright_blue"],
+    "light": ["#af005f", "#875f00", "#005f87", "#007700", "#c00000", "#0040b0"],
+}
+# ANSI codes for the plain output.
+PLAIN_COLORS = {
+    "dark": {"info": "36", "good": "1;32", "warn": "33", "bad": "1;31", "lock": "1;31", "wait": "36",
+             "spray": "1;34", "dim": "2"},
+    "light": {"info": "38;5;24", "good": "1;38;5;28", "warn": "38;5;94", "bad": "1;38;5;160", "lock": "1;38;5;160",
+              "wait": "38;5;24", "spray": "1;38;5;25", "dim": "38;5;241"},
+}
+
+
+def pick_theme(choice: Optional[str] = None) -> str:
+    """``dark`` or ``light``: --theme, then CLOUDTEMPO_THEME, then the terminal's COLORFGBG, then dark."""
+    choice = (choice or os.environ.get("CLOUDTEMPO_THEME") or "auto").strip().lower()
+    if choice in THEMES:
+        return choice
+    # COLORFGBG is "fg;bg" (some terminals add a middle field); 7 and 15 are light backgrounds.
+    bg = os.environ.get("COLORFGBG", "").split(";")[-1]
+    return "light" if bg in ("7", "15") else "dark"
+
 
 # kind -> (plain symbol, icon, rich style)
 KINDS = {
-    "info": ("[*]", "•", "cyan"),
-    "good": ("[+]", "✔", "bold green"),
-    "warn": ("[!]", "⚠", "yellow"),
-    "bad": ("[X]", "✖", "bold red"),
-    "lock": ("[X]", "🔒", "bold red"),
-    "wait": ("[*]", "⏳", "cyan"),
-    "spray": ("[*]", "▶", "bold blue"),
-    "dim": ("   ", " ", "dim"),
+    "info": ("[*]", "•", "ct.info"),
+    "good": ("[+]", "✔", "ct.good"),
+    "warn": ("[!]", "⚠", "ct.warn"),
+    "bad": ("[X]", "✖", "ct.bad"),
+    "lock": ("[X]", "🔒", "ct.bad"),
+    "wait": ("[*]", "⏳", "ct.info"),
+    "spray": ("[*]", "▶", "ct.spray"),
+    "dim": ("   ", " ", "ct.dim"),
 }
 
 
@@ -98,7 +148,8 @@ class Status:
 class PlainUI:
     rich = False
 
-    def __init__(self, clock, tz=None, verbose: bool = False, stream=None):
+    def __init__(self, clock, tz=None, verbose: bool = False, stream=None, theme: Optional[str] = None):
+        self.theme = pick_theme(theme)
         self.clock = clock
         self.tz = tz
         self.verbose = verbose
@@ -119,9 +170,7 @@ class PlainUI:
         plain = self._plain_line(kind, msg)
         if self.sink:
             self.sink(plain)
-        colors = {"info": "36", "good": "1;32", "warn": "33", "bad": "1;31", "lock": "1;31", "wait": "36",
-                  "spray": "1;34", "dim": "2"}
-        text = f"\033[{colors[kind]}m{plain}\033[0m" if self.color else plain
+        text = f"\033[{PLAIN_COLORS[self.theme][kind]}m{plain}\033[0m" if self.color else plain
         print(text, file=self.stream, flush=True)
 
     def info(self, msg): self._emit("info", msg)
@@ -175,9 +224,11 @@ class PlainUI:
 class RichUI(PlainUI):
     rich = True
 
-    def __init__(self, clock, tz=None, verbose: bool = False, console: Optional["Console"] = None):
-        super().__init__(clock, tz, verbose)
+    def __init__(self, clock, tz=None, verbose: bool = False, console: Optional["Console"] = None,
+                 theme: Optional[str] = None):
+        super().__init__(clock, tz, verbose, theme=theme)
         self.console = console or Console(highlight=False)
+        self.console.push_theme(Theme(THEMES[self.theme]))
         self.live: Optional[Live] = None
 
     @property
@@ -189,9 +240,9 @@ class RichUI(PlainUI):
             self.sink(self._plain_line(kind, msg))
         _sym, icon, style = KINDS[kind]
         line = Text()
-        line.append(fmt_ts(self.clock.now(), self.tz, with_date=False), style="dim")
+        line.append(fmt_ts(self.clock.now(), self.tz, with_date=False), style="ct.dim")
         line.append(f"  {icon} ", style=style)
-        line.append(msg, style=style if kind in ("good", "bad", "lock") else ("dim" if kind == "dim" else ""))
+        line.append(msg, style=style if kind in ("good", "bad", "lock") else ("ct.dim" if kind == "dim" else ""))
         self.console.print(line)
 
     # -- screens -------------------------------------------------------------
@@ -199,17 +250,17 @@ class RichUI(PlainUI):
         art = Text()
         for cloud, title in zip(CLOUD, TITLE):
             for ch in cloud:
-                art.append(ch, style="bold bright_cyan" if ch == "'" else "bold white")
-            art.append(title + "\n", style="bold blue")
-        art.append(f"  paced Microsoft 365 password spraying  ·  v{__version__}", style="dim")
+                art.append(ch, style="ct.rain" if ch == "'" else "ct.cloud")
+            art.append(title + "\n", style="ct.title")
+        art.append(f"  paced Microsoft 365 password spraying  ·  v{__version__}", style="ct.dim")
         if mode:
-            art.append(f"  ·  {mode}", style="bold magenta" if mode == "DRY RUN" else "bold green")
+            art.append(f"  ·  {mode}", style="ct.dry" if mode == "DRY RUN" else "ct.good")
         self.console.print(art)
         self.console.print()
 
     def summary(self, title: str, rows: List[Tuple[str, str]], warnings: List[str]) -> None:
         grid = Table.grid(padding=(0, 2))
-        grid.add_column(style="bold cyan", justify="right", no_wrap=True)
+        grid.add_column(style="ct.key", justify="right", no_wrap=True)
         grid.add_column()
         for k, v in rows:
             if k == "-":
@@ -217,23 +268,23 @@ class RichUI(PlainUI):
                 continue
             style = ""
             if k in ("Mode",):
-                style = "bold magenta" if "DRY" in v else "bold green"
+                style = "ct.dry" if "DRY" in v else "ct.good"
             elif k in ("Last stop",):
-                style = "yellow"
+                style = "ct.warn"
             elif k in ("Password list",):
-                style = "bold yellow"
+                style = "ct.warn.bold"
             elif k == "Command":
-                style = "dim"
+                style = "ct.dim"
             grid.add_row(k, Text(v, style=style))
-        self.console.print(Panel(grid, title=f"[bold]{title}[/bold]", title_align="left", border_style="blue",
+        self.console.print(Panel(grid, title=f"[bold]{title}[/bold]", title_align="left", border_style="ct.border",
                                  box=box.ROUNDED, padding=(1, 2)))
         if warnings:
             body = Text()
             for w in warnings:
-                body.append("⚠ " + w + "\n", style="yellow")
+                body.append("⚠ " + w + "\n", style="ct.warn")
             body.append("Only continue if your written authorization allows this.", style="bold")
-            self.console.print(Panel(body, title="[bold red]Faster or looser than the default pace[/bold red]",
-                                     border_style="red", box=box.HEAVY, padding=(0, 2)))
+            self.console.print(Panel(body, title="[ct.bad]Faster or looser than the default pace[/ct.bad]",
+                                     border_style="ct.border.bad", box=box.HEAVY, padding=(0, 2)))
 
     def confirm(self, prompt: str) -> str:
         return self.console.input(Text(prompt, style="bold"))
@@ -246,34 +297,34 @@ class RichUI(PlainUI):
             t = Text()
             for _ in range(width):
                 if random.random() < 0.45:
-                    t.append(random.choice(CONFETTI), style=random.choice(CONFETTI_COLORS))
+                    t.append(random.choice(CONFETTI), style=random.choice(CONFETTI_COLORS[self.theme]))
                 else:
                     t.append(" ")
             return t
         grid = Table.grid(padding=(0, 2))
         grid.add_column(style="bold", justify="right")
         grid.add_column()
-        grid.add_row("User", Text(user, style="bold white"))
-        grid.add_row("Password", Text(password, style="bold bright_magenta"))
-        grid.add_row("Result", Text(f"{code}  {detail}", style="bright_yellow" if no_mfa else "green"))
+        grid.add_row("User", Text(user, style="ct.user"))
+        grid.add_row("Password", Text(password, style="ct.password"))
+        grid.add_row("Result", Text(f"{code}  {detail}", style="ct.nomfa" if no_mfa else "ct.good.text"))
         if no_mfa:
-            title = "[bold bright_yellow]💰  JACKPOT: valid password, no MFA  💰[/bold bright_yellow]"
-            border = "bright_yellow"
+            title = "[ct.nomfa.bold]💰  JACKPOT: valid password, no MFA  💰[/ct.nomfa.bold]"
+            border = "ct.nomfa"
         else:
-            title = "[bold bright_green]🎉  VALID PASSWORD  🎉[/bold bright_green]"
-            border = "bright_green"
+            title = "[ct.found]🎉  VALID PASSWORD  🎉[/ct.found]"
+            border = "ct.found.border"
         self.console.print(Panel(Group(confetti(), Text(""), grid, Text(""), confetti()), title=title,
                                  border_style=border, box=box.DOUBLE, width=width + 4, padding=(0, 1)))
 
     def final(self, title: str, rows: List[Tuple[str, str]], findings: List[Tuple[str, str]]) -> None:
         grid = Table.grid(padding=(0, 2))
-        grid.add_column(style="bold cyan", justify="right")
+        grid.add_column(style="ct.key", justify="right")
         grid.add_column()
         for k, v in rows:
             grid.add_row(k, Text(v, style="bold" if k == "Resume" else ""))
         parts = [grid]
         if findings:
-            t = Table(box=box.SIMPLE_HEAD, show_edge=False, header_style="bold green", padding=(0, 1))
+            t = Table(box=box.SIMPLE_HEAD, show_edge=False, header_style="ct.good", padding=(0, 1))
             t.add_column("✔ Valid account")
             t.add_column("Result")
             for user, detail in findings:
@@ -286,13 +337,13 @@ class RichUI(PlainUI):
             art = Text()
             for line in SAD_CLOUD:
                 for ch in line:
-                    art.append(ch, style="bold bright_cyan" if ch == "'" else "bold white")
+                    art.append(ch, style="ct.rain" if ch == "'" else "ct.cloud")
                 art.append("\n")
             art.append("\n  No valid passwords found.\n", style="bold")
             art.append(f"  {random.choice(SAD_LINES)}", style="italic")
             parts = [art, Text(""), grid]
         self.console.print(Panel(Group(*parts), title=f"[bold]{title}[/bold]", title_align="left",
-                                 border_style="blue" if sad else ("green" if ok else "yellow"),
+                                 border_style="ct.border" if sad else ("ct.border.ok" if ok else "ct.border.warn"),
                                  box=box.ROUNDED, padding=(1, 2)))
 
     # -- live bar ------------------------------------------------------------
@@ -325,25 +376,25 @@ class _Bar:
         top.add_column(no_wrap=True)
         top.add_column(no_wrap=True)
         if st.phase == "spraying":
-            label = Text.assemble(("▶ ", "bold blue"), (f"Password {st.password_pos}/{st.password_total} ", "bold"),
-                                  (repr(st.password_text) if st.password_text else "", "magenta"))
+            label = Text.assemble(("▶ ", "ct.spray"), (f"Password {st.password_pos}/{st.password_total} ", "bold"),
+                                  (repr(st.password_text) if st.password_text else "", "ct.password.bar"))
             top.add_row(label, ProgressBar(total=max(1, st.users_total), completed=st.users_done, width=width,
-                                           complete_style="blue", finished_style="green"),
+                                           complete_style="ct.bar", finished_style="ct.border.ok"),
                         Text(f"{st.users_done}/{st.users_total} users", style="bold"))
         elif st.phase in ("waiting", "held"):
             if st.phase == "held":
-                label = Text.assemble(("⏸ ", "bold yellow"), ("Held by PAUSE file", "bold yellow"),
-                                      ("  (cloudtempo unpause to continue)", "dim"))
+                label = Text.assemble(("⏸ ", "ct.warn.bold"), ("Held by PAUSE file", "ct.warn.bold"),
+                                      ("  (cloudtempo unpause to continue)", "ct.dim"))
             else:
                 left = max(0.0, (st.wait_until or now) - now)
-                label = Text.assemble(("⏳ ", "bold cyan"), (_clock(left), "bold cyan"),
-                                      (f"  {st.wait_reason}", "cyan"),
-                                      (f"  (until {fmt_ts(st.wait_until, self.ui.tz, with_date=False)})", "dim"))
+                label = Text.assemble(("⏳ ", "ct.key"), (_clock(left), "ct.key"),
+                                      (f"  {st.wait_reason}", "ct.info"),
+                                      (f"  (until {fmt_ts(st.wait_until, self.ui.tz, with_date=False)})", "ct.dim"))
             top.add_row(label, "", "")
         elif st.password_total and st.passwords_done >= st.password_total:
-            top.add_row(Text("🏁 All passwords done, finishing up", style="bold green"), "", "")
+            top.add_row(Text("🏁 All passwords done, finishing up", style="ct.good"), "", "")
         else:
-            top.add_row(Text("▸ Preparing the next password", style="dim"), "", "")
+            top.add_row(Text("▸ Preparing the next password", style="ct.dim"), "", "")
 
         overall = Table.grid(padding=(0, 1))
         overall.add_column(no_wrap=True)
@@ -351,30 +402,30 @@ class _Bar:
         overall.add_column(no_wrap=True)
         overall.add_row(Text("  Overall ", style="bold"),
                         ProgressBar(total=max(1, st.password_total), completed=st.passwords_done, width=width,
-                                    complete_style="cyan", finished_style="green"),
+                                    complete_style="ct.bar.overall", finished_style="ct.border.ok"),
                         Text(f"{st.passwords_done}/{st.password_total} passwords", style="bold"))
 
         elapsed = now - st.started if st.started else 0
         eta = st.eta() if st.eta else None
         counts = Text.assemble(
-            ("  ✔ ", "bold green"), (f"{c.get('valid', 0)} valid", "green"),
-            ("   🔒 ", ""), (f"{c.get('locked', 0)} locked", "red" if c.get("locked") else ""),
+            ("  ✔ ", "ct.good"), (f"{c.get('valid', 0)} valid", "ct.good.text"),
+            ("   🔒 ", ""), (f"{c.get('locked', 0)} locked", "ct.bad.text" if c.get("locked") else ""),
         )
         if c.get("ip_blocked"):
-            counts.append_text(Text.assemble(("   🚫 ", ""), (f"{c['ip_blocked']} IP-blocked", "red")))
+            counts.append_text(Text.assemble(("   🚫 ", ""), (f"{c['ip_blocked']} IP-blocked", "ct.bad.text")))
         counts.append_text(Text.assemble(
-            ("   ⚠ ", "yellow"), (f"{c.get('review', 0)} review", "yellow" if c.get("review") else ""),
+            ("   ⚠ ", "ct.warn"), (f"{c.get('review', 0)} review", "ct.warn" if c.get("review") else ""),
             ("   👤 ", ""), (f"{st.users_left} users left", ""),
-            ("   ↗ ", "dim"), (f"{c.get('attempts', 0)} attempts", "dim"),
+            ("   ↗ ", "ct.dim"), (f"{c.get('attempts', 0)} attempts", "ct.dim"),
         ))
         timing = Text.assemble(
-            ("  ⏱ ", "dim"), (f"{fmt_duration(elapsed)} elapsed", "dim"),
-            ("   🏁 ", "dim"), (f"ETA {_when(eta, self.ui.tz)}" if eta else "ETA -", "dim"),
-            ("   ·   Ctrl-C to stop, 'cloudtempo pause' to hold", "dim"),
+            ("  ⏱ ", "ct.dim"), (f"{fmt_duration(elapsed)} elapsed", "ct.dim"),
+            ("   🏁 ", "ct.dim"), (f"ETA {_when(eta, self.ui.tz)}" if eta else "ETA -", "ct.dim"),
+            ("   ·   Ctrl-C to stop, 'cloudtempo pause' to hold", "ct.dim"),
         )
         counts.no_wrap = timing.no_wrap = True
         counts.overflow = timing.overflow = "ellipsis"
-        return Group(Rule(style="blue"), top, overall, counts, timing)
+        return Group(Rule(style="ct.border"), top, overall, counts, timing)
 
 
 def _when(ts: float, tz=None) -> str:
@@ -390,8 +441,8 @@ def _clock(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
 
 
-def make_ui(clock, tz=None, verbose: bool = False, plain: bool = False):
+def make_ui(clock, tz=None, verbose: bool = False, plain: bool = False, theme: Optional[str] = None):
     """RichUI in an interactive terminal, PlainUI otherwise."""
     if plain or not HAVE_RICH or not sys.stdout.isatty() or os.environ.get("CLOUDTEMPO_PLAIN"):
-        return PlainUI(clock, tz, verbose)
-    return RichUI(clock, tz, verbose)
+        return PlainUI(clock, tz, verbose, theme=theme)
+    return RichUI(clock, tz, verbose, theme=theme)

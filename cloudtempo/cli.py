@@ -146,6 +146,8 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("-v", "--verbose", action="store_true", default=None, help="show raw trevorspray output")
     g.add_argument("--plain", action="store_true",
                    help="plain text output: no banner, colours or live status bar (automatic when not a terminal)")
+    g.add_argument("--theme", choices=["auto", "dark", "light"], default=None,
+                   help="colours for a dark or light terminal background (default: CLOUDTEMPO_THEME, else auto)")
 
     for name, help_text in [("status", "show progress for an output directory"),
                             ("pause", "hold the spray between attempts (creates PAUSE)"),
@@ -546,7 +548,8 @@ def cmd_run(args) -> int:
     window = validate_config(cfg)
     # A resumed dry run continues its simulated clock from where it stopped (it runs ahead of real time).
     clock = VirtualClock(max(time.time(), float(data.get("updated") or 0))) if dry else RealClock()
-    ui = make_ui(clock, tz=window.tz if window else None, verbose=bool(cfg.get("verbose")), plain=args.plain)
+    ui = make_ui(clock, tz=window.tz if window else None, verbose=bool(cfg.get("verbose")), plain=args.plain,
+                 theme=args.theme)
     ui.banner("DRY RUN" if dry else "LIVE")
     proxy_note = ""
 

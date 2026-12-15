@@ -195,6 +195,11 @@ results and the time to the next password, plus a few surprises along the way. I
 (or the colorful display looks wrong in your terminal), add `--plain`. Plain text is also used automatically when
 the output isn't a terminal, for example when you redirect it to a file.
 
+**Light terminal backgrounds.** If your terminal has a light background and the colors are hard to read, add
+`--theme light`, or put `export CLOUDTEMPO_THEME=light` in `~/.bashrc` (or `~/.zshrc`) on the server. Some
+terminals tell CloudTempo their background color so it picks the right colors on its own, but that usually doesn't
+reach the server over SSH.
+
 ## Choosing the pace
 
 | Option | What it controls | Default |
