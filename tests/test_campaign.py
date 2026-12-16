@@ -181,10 +181,10 @@ class DryRunTests(Base):
         self.assertEqual(st["pause_reason"], "ip_blocked")
         self.assertNotIn("user2@contoso.com", st["excluded"])
 
-    def test_okta_needs_threshold(self):
-        r = self.run_cli("--okta", "contoso.okta.com")
-        self.assertNotEqual(r.returncode, 0)
-        self.assertIn("--lockout-threshold", r.stdout + r.stderr)
+    def test_okta_without_threshold_uses_normal_pace(self):
+        r = self.run_cli("--okta", "contoso.okta.com", "--wait", "0")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.state()["config"]["user_budget"], 0)
 
     def test_scattered_lockouts_trip_growth_guard(self):
         # Lockouts separated by normal failures never form a streak of 5 but still grow the history.

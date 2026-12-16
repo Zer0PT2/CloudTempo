@@ -211,7 +211,7 @@ reach the server over SSH.
 | `--max-lockouts N` | Pause the spray after more than N different users lock in a row | `4` |
 | `--user-budget N` | Never try a user more than N times within `--budget-window` | off |
 | `--budget-window HOURS` | The time span for `--user-budget` (up to 336 hours) | `24` |
-| `--lockout-threshold N` | The organization's lockout threshold. Sets `--user-budget` to N-2 if you didn't set it, and refuses a higher one | none (required with `--okta`) |
+| `--lockout-threshold N` | The organization's lockout threshold. Sets `--user-budget` to N-2 if you didn't set it, and refuses a higher one | none |
 | `--window 08:00-17:00` | Only spray between these times (`business-hours` and `off-hours` also work) | any time |
 | `--tz America/New_York` | Time zone for `--window` (cloud servers usually run on UTC) | server time |
 | `--days mon-fri` | Only spray on these days | every day |
@@ -267,15 +267,11 @@ Add `--okta` with the organization's Okta address to spray Okta instead of Micro
 same way: pace, windows, pausing, resuming, reports.
 
 ```bash
-cloudtempo run -u users.txt -p passwords.txt --okta example.okta.com -d example.com \
-  --lockout-threshold 5 --direct
+cloudtempo run -u users.txt -p passwords.txt --okta example.okta.com -d example.com --direct
 ```
 
 - `--okta`: the address of their Okta sign-in page, for example `example.okta.com` or a custom domain like
   `login.example.com`. Get it from the organization.
-- `--lockout-threshold N` (required): how many failed sign-ins their Okta password policy allows before it locks an
-  account. CloudTempo then never tries a user more than N-2 times within `--budget-window` (24 hours by default),
-  leaving 2 for the user's own typos. You can set a lower `--user-budget`, not a higher one.
 - `-d` is optional with Okta. If you give it, usernames without `@` get `@domain` added. Without it, usernames are
   used exactly as written, since Okta usernames don't have to be email addresses.
 
@@ -283,8 +279,9 @@ Things that are different with Okta:
 
 - **Okta usually hides lockouts.** By default it answers a locked account with the same "Authentication failed" as
   a wrong password. CloudTempo only sees lockouts if the organization turned on "Show lock out failures" in its
-  password policy, and even then it may not on newer (Identity Engine) orgs. So the user budget is what keeps
-  accounts from locking. Set `--lockout-threshold` from the organization's lockout policy.
+  password policy, and even then it may not on newer (Identity Engine) orgs. So the pace is what keeps accounts
+  from locking: set `--limit` and `--wait` from the organization's lockout policy. `--user-budget` and
+  `--lockout-threshold` work here too if you want a hard cap.
 - **Okta doesn't answer over IPv6,** so trevorproxy's IPv6 range can't reach it. Use `--direct`, or an IPv4 proxy
   with `--proxy`. CloudTempo checks this before starting.
 - **Okta can block your IP.** Okta ThreatInsight can refuse sign-ins from addresses it doesn't trust. CloudTempo

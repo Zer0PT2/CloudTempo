@@ -59,7 +59,7 @@ RUN_EPILOG = """examples:
   cloudtempo run -u users.txt -p passwords.txt -d contoso.com --engagement ACME-EXT-2026
   cloudtempo run -u users.txt -p passwords.txt -d contoso.com --limit 1 --wait 60 \\
       --window 08:00-17:00 --tz America/New_York --days mon-fri
-  cloudtempo run -u users.txt -p passwords.txt --okta contoso.okta.com --lockout-threshold 5 --direct
+  cloudtempo run -u users.txt -p passwords.txt --okta contoso.okta.com --direct
   cloudtempo run --resume -o cloudtempo-out
   cloudtempo run --resume -o cloudtempo-out -p edited-passwords.txt   # swap in an edited list
 other commands: status | pause | unpause | stop | report   (each takes -o DIR)
@@ -109,7 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="length of the --user-budget window in hours (default 24)")
     g.add_argument("--lockout-threshold", type=int, default=None, metavar="N",
                    help="the organization's lockout threshold (failed sign-ins before lockout); keeps --user-budget "
-                        f"at most N-{LOCKOUT_MARGIN} (required with --okta)")
+                        f"at most N-{LOCKOUT_MARGIN}")
     g.add_argument("--validate-users", choices=["onedrive", "seamless_sso", "teams_photo"], default=None,
                    help="confirm usernames with trevorspray enumeration first (no passwords sent)")
     g.add_argument("--dry-run", action="store_true", help="simulate the whole run; sends nothing")
@@ -299,9 +299,6 @@ def validate_config(cfg: Dict) -> Optional[Window]:
     threshold = int(cfg.get("lockout_threshold") or 0)
     if threshold < 0:
         raise CliError("--lockout-threshold cannot be negative")
-    if cfg.get("target") == "okta" and not threshold:
-        raise CliError("--okta needs --lockout-threshold N (the organization's Okta lockout policy). Okta usually hides "
-                       "lockouts, so CloudTempo can't detect them and relies on staying under that number")
     if threshold:
         most = threshold - LOCKOUT_MARGIN
         if most < 1:
@@ -352,8 +349,7 @@ def lockout_notes(cfg: Dict, remaining_passwords: int) -> List[str]:
     """Warn when the plan is likely to run into lockouts."""
     if cfg.get("target") == "okta":
         return ["Okta normally answers a locked account like a wrong password, so CloudTempo may not see lockouts. "
-                f"The user budget ({cfg.get('user_budget')} per {cfg.get('budget_window', 24):g} h) is the main "
-                "protection: check it against the organization's lockout policy"]
+                "Check the pace against the organization's lockout policy"]
     if cfg.get("user_budget") or remaining_passwords < ENTRA_LOCKOUT_THRESHOLD:
         return []
     return [f"{remaining_passwords} passwords per user and no --user-budget: Entra Smart Lockout locks an "

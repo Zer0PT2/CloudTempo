@@ -234,8 +234,9 @@ class CommandTests(unittest.TestCase):
 
     def test_lockout_threshold(self):
         okta = dict(DEFAULTS, target="okta", okta_org="contoso.okta.com")
-        with self.assertRaises(CliError):
-            validate_config(dict(okta))                          # Okta needs the threshold
+        plain = dict(okta)
+        validate_config(plain)                                   # no threshold needed, same as Microsoft 365
+        self.assertEqual(plain["user_budget"], 0)
         cfg = dict(okta, lockout_threshold=6)
         validate_config(cfg)
         self.assertEqual(cfg["user_budget"], 4)                  # threshold minus the margin
