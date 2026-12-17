@@ -260,6 +260,36 @@ class DryRunTests(Base):
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
 
+    def test_plan_checks_and_sends_nothing(self):
+        r = self.run_cli("--plan", "--limit", "3", "--engagement", "ACME")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        plan = json.loads(r.stdout)
+        self.assertEqual(plan["output"], str(self.out.resolve()))
+        self.assertFalse(plan["resume"])
+        self.assertTrue(plan["needs_yes"])                                    # 3 per 30 min is faster
+        self.assertTrue(any("faster" in n for n in plan["notes"]))
+        self.assertIn(["Engagement", "ACME"], plan["rows"])
+        self.assertFalse(self.out.exists())                                   # nothing created
+        r = self.run_cli("--plan")
+        self.assertFalse(json.loads(r.stdout)["needs_yes"])
+        # errors go to stderr with exit code 1
+        r = self.run_cli("--plan", "--limit", "0")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("--limit", r.stderr)
+        # resume: the list change shows in the plan, and the run is left as it was
+        r = self.run_cli("--max-lockouts", "0", "--wait", "0", scenario={"user3:Spring2026!": "50053"}, sim_delay=0.3)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        before = (self.out / "cloudtempo.state.json").read_text()
+        edited = self.tmp / "edited-users.txt"
+        edited.write_text("\n".join(USERS + ["newbie", "x@other.example"]) + "\n")
+        r = self.run_cli("--resume", "-u", str(edited), "--plan", users=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        plan = json.loads(r.stdout)
+        self.assertTrue(plan["resume"])
+        self.assertTrue(any(k == "User list" and "2 new" in v for k, v in plan["rows"]))
+        self.assertTrue(any("other.example" in w for w in plan["input_warnings"]))
+        self.assertEqual((self.out / "cloudtempo.state.json").read_text(), before)
+
     def test_resume_with_edited_user_list(self):
         # Pause part-way through password 2 (Spring2026!) on a lockout of user3.
         r = self.run_cli("--max-lockouts", "0", "--wait", "0", scenario={"user3:Spring2026!": "50053"}, sim_delay=0.3)

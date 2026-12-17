@@ -136,6 +136,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("-o", "--output", default=None, help="output directory (default ./cloudtempo-out)")
     g.add_argument("--resume", action="store_true", help="continue the run in --output")
     g.add_argument("--start-fresh", action="store_true", help="replace CloudTempo files in --output")
+    g.add_argument("--plan", action="store_true",
+                   help="run every check, print the summary and warnings as JSON, then exit "
+                        "(sends nothing and changes nothing; for scripts and the dashboard)")
     g.add_argument("--trevorspray-path", default=None, help="trevorspray executable")
     g.add_argument("--tool-error-limit", type=int, default=None,
                    help="network errors in a row (each stops trevorspray at once) before pausing (default 3)")
@@ -490,7 +493,15 @@ def _now() -> float:
 def cmd_run(args) -> int:
     os.umask(0o077)
     dry = bool(args.dry_run)
+    plan = bool(getattr(args, "plan", False))
     outdir = Path(args.output or ("cloudtempo-dry-run-out" if dry else "cloudtempo-out")).resolve()
+    input_warnings: List[str] = []
+
+    def warn(msg: str) -> None:
+        if plan:
+            input_warnings.append(msg)
+        else:
+            print(f"[!] {msg}")
 
     if args.resume and args.start_fresh:
         raise CliError("--resume and --start-fresh cannot be combined")
@@ -526,15 +537,18 @@ def cmd_run(args) -> int:
             if not new_users:
                 raise CliError(f"{args.users} has no usernames")
             for w in warnings:
-                print(f"[!] {w}")
+                warn(w)
             user_change = preview.replace_users(new_users, time.time())
             user_change["file"] = args.users
             data = preview.data
         if RunState(outdir, data).next_password_index() is None:
-            print(f"Run in {outdir} has nothing left to spray"
-                  + (" (every password in that list is already done)" if list_change else "")
-                  + (" (new users only get passwords not yet sprayed)" if user_change else "")
-                  + f". See {outdir / 'timeline.html'}.")
+            msg = (f"Run in {outdir} has nothing left to spray"
+                   + (" (every password in that list is already done)" if list_change else "")
+                   + (" (new users only get passwords not yet sprayed)" if user_change else ""))
+            if plan:
+                print(json.dumps({"output": str(outdir), "resume": True, "nothing_left": True, "message": msg}))
+            else:
+                print(msg + f". See {outdir / 'timeline.html'}.")
             return 0
         cfg = resolve_config(args, base=state.data["config"])
         tenant = data["tenant"]
@@ -558,7 +572,7 @@ def cmd_run(args) -> int:
         except (OSError, InputError, UnicodeDecodeError) as exc:
             raise CliError(str(exc)) from None
         for w in warnings:
-            print(f"[!] {w}")
+            warn(w)
         data = {"users": users, "passwords": passwords, "tenant": tenant, "user_domain": user_domain,
                 "password_progress":
                 [{"status": "pending"} for _ in passwords], "excluded": {}, "status": "new"}
@@ -569,7 +583,8 @@ def cmd_run(args) -> int:
     clock = VirtualClock(max(time.time(), float(data.get("updated") or 0))) if dry else RealClock()
     ui = make_ui(clock, tz=window.tz if window else None, verbose=bool(cfg.get("verbose")), plain=args.plain,
                  theme=args.theme)
-    ui.banner("DRY RUN" if dry else "LIVE")
+    if not plan:
+        ui.banner("DRY RUN" if dry else "LIVE")
     proxy_note = ""
 
     if not dry:
@@ -612,6 +627,12 @@ def cmd_run(args) -> int:
                         proxy_note=proxy_note, user_change=user_change)
     done, total = RunState(outdir, data).progress_counts()
     notes = aggressive(cfg) + lockout_notes(cfg, total - done)
+    if plan:
+        print(json.dumps({"output": str(outdir), "resume": bool(args.resume), "nothing_left": False,
+                          "dry_run": dry, "tenant": tenant, "target": cfg.get("target", "msol"),
+                          "rows": [[k, v] for k, v in rows if k != "-"], "notes": notes,
+                          "needs_yes": bool(notes), "input_warnings": input_warnings}))
+        return 0
     ui.summary("CloudTempo " + ("resume" if args.resume else "spray") + " summary", rows, notes)
     if not args.yes:
         ok = confirm("Type 'yes' to start: ", "yes", ui) if notes else confirm("Start? [y/N] ", "y", ui)

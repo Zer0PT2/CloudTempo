@@ -321,6 +321,11 @@ cloudtempo list                        # every spray on this server, and which a
 `cloudtempo status` and `cloudtempo list` both accept `--json` for use in scripts. `status --json --events 20` also
 includes the last 20 events.
 
+`cloudtempo run ... --plan` runs every check a real start would, then prints the summary and warnings as JSON and
+exits. It sends nothing and creates nothing. It works with `--resume` too, to preview a list change. Errors go to
+stderr with exit code 1. `needs_yes` is true when the summary has warnings, the same case where `run` asks you to
+type `yes`.
+
 `Ctrl-c` in the spray window also stops it cleanly.
 
 To get alerts in Slack or Microsoft Teams, add `--webhook <incoming webhook URL>` (with `--webhook-format teams` for
