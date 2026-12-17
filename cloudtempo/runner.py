@@ -656,7 +656,9 @@ class Campaign:
     def validate_users(self) -> Optional[Tuple[str, str, str]]:
         st, cfg = self.st, self.cfg
         method = cfg["validate_users"]
-        users = st.users
+        prior = st.data.get("validation") or {}
+        known = set(prior.get("confirmed", [])) | set(prior.get("unconfirmed", []))
+        users = [u for u in st.users if u not in known]    # after a user-list change, only the new ones
         users_set = set(users)
         users_file = self._private_file("validate-users.txt", users)
         cmd = build_enum_command(cfg, self.base, st.data["tenant"], str(users_file))
@@ -699,8 +701,9 @@ class Campaign:
                                         "check cloudtempo.log")
         good = [u for u in users if confirmed.get(u)]
         bad = [u for u in users if not confirmed.get(u)]
-        st.data["validation"] = {"method": method, "complete": True, "confirmed": good, "unconfirmed": bad,
-                                 "ts": self.now()}
+        st.data["validation"] = {"method": method, "complete": True,
+                                 "confirmed": list(prior.get("confirmed", [])) + good,
+                                 "unconfirmed": list(prior.get("unconfirmed", [])) + bad, "ts": self.now()}
         for u in bad:
             st.append("unconfirmed-users.txt", u)
         msg = f"User validation: {len(good)} confirmed, {len(bad)} unconfirmed (see unconfirmed-users.txt)"
@@ -710,7 +713,7 @@ class Campaign:
                          "may still exist and will NOT be sprayed")
         self.event("validate_done", msg, confirmed=len(good), unconfirmed=len(bad))
         self.save()
-        if not good:
+        if not st.data["validation"]["confirmed"]:
             return ("fatal", "validate", "no users were confirmed; nothing to spray")
         return None
 

@@ -225,6 +225,17 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(tool_env(cfg), {"TREVOR_domain": "contoso.okta.com"})
         self.assertEqual(tool_env(dict(DEFAULTS)), {})
 
+    def test_user_domain_for_older_runs(self):
+        from cloudtempo.state import RunState
+        def run(**data):
+            return RunState(Path("."), dict({"config": {}, "tenant": "contoso.com", "users": []}, **data))
+        self.assertEqual(run(user_domain="").user_domain(), "")                          # saved: used as is
+        self.assertEqual(run().user_domain(), "contoso.com")                             # Microsoft 365: tenant
+        okta = {"config": {"target": "okta"}, "tenant": "contoso.okta.com"}
+        self.assertEqual(run(**okta, users=["a@contoso.com", "b@contoso.com"]).user_domain(), "contoso.com")
+        self.assertEqual(run(**okta, users=["alice", "bob"]).user_domain(), "")
+        self.assertEqual(run(**okta, users=["a@contoso.com", "b@example.com"]).user_domain(), "")
+
     def test_okta_org_names(self):
         self.assertEqual(okta_org("https://Contoso.okta.com/app/UserHome"), "contoso.okta.com")
         self.assertEqual(okta_org("login.contoso.com"), "login.contoso.com")

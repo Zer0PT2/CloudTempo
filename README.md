@@ -362,8 +362,8 @@ options. For example, to slow down:
 cloudtempo run --resume -o cloudtempo-out --limit 1 --wait 30
 ```
 
-You can't change the users (`-u`), the domain (`-d`) or the Okta org (`--okta`). For those, start a new run in a new
-folder.
+You can also swap in an edited user list (`-u`) or password list (`-p`), described below. You can't change the domain
+(`-d`) or the Okta org (`--okta`). For those, start a new run in a new folder.
 
 ### Using an edited password list
 
@@ -384,6 +384,22 @@ Passwords are matched by their exact text:
 The summary shows what will change before you confirm. If you fixed a typo in a password, the old spelling counts as
 removed and the new spelling as new.
 
+### Using an edited user list
+
+The same goes for users: `--resume` uses the user list saved when the spray started. To use an edited file, add `-u`:
+
+```bash
+cloudtempo run --resume -o cloudtempo-out -u users.txt
+```
+
+- New users only get the passwords not yet sprayed. Passwords already finished aren't tried against them.
+- Users you removed are not tried again. Their attempts stay in the results.
+- Users already locked, found, or otherwise excluded stay excluded, even if they're still in the file.
+- Bare names get the same domain as when the spray started.
+- If the run used `--validate-users`, only the new users are validated before they're sprayed.
+
+You can use `-u` and `-p` together. The summary shows what will change before you confirm.
+
 ### What resuming guarantees
 
 - A user and password that Microsoft has already answered is never sent again. (Attempts Microsoft refused because
@@ -395,7 +411,7 @@ removed and the new spelling as new.
 
 ### Starting a new run instead
 
-To change the users or the domain, start a new run with a new output folder, for example `-o cloudtempo-out-2`.
+To change the domain or the Okta org, start a new run with a new output folder, for example `-o cloudtempo-out-2`.
 The per-domain attempt history still applies, so the pace stays safe. Don't use `--start-fresh` on a folder you
 want to keep: it deletes that folder's results.
 

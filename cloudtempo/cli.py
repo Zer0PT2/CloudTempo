@@ -62,6 +62,7 @@ RUN_EPILOG = """examples:
   cloudtempo run -u users.txt -p passwords.txt --okta contoso.okta.com --direct
   cloudtempo run --resume -o cloudtempo-out
   cloudtempo run --resume -o cloudtempo-out -p edited-passwords.txt   # swap in an edited list
+  cloudtempo run --resume -o cloudtempo-out -u edited-users.txt       # new users get the passwords not yet sprayed
 other commands: status | pause | unpause | stop | report   (each takes -o DIR)
 """
 
@@ -80,7 +81,8 @@ def build_parser() -> argparse.ArgumentParser:
     r = sub.add_parser("run", help="start or resume a spray", epilog=RUN_EPILOG,
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     g = r.add_argument_group("inputs")
-    g.add_argument("-u", "--users", help="usernames file (user@domain or bare names)")
+    g.add_argument("-u", "--users", help="usernames file (user@domain or bare names) "
+                   "(with --resume: replaces the user list; new users get only the passwords not yet sprayed)")
     g.add_argument("-p", "--passwords", help="passwords file, one per line, sprayed in order "
                    "(with --resume: replaces the passwords not yet sprayed)")
     g.add_argument("-d", "--domain", help="tenant domain, e.g. contoso.com (with --okta: optional, "
@@ -413,10 +415,11 @@ def confirm(prompt: str, word: str, ui=None) -> bool:
 
 
 def summary_rows(cfg: Dict, data: Dict, window: Optional[Window], realm: str, outdir: Path,
-                 resume: bool, list_change: Optional[Dict] = None, proxy_note: str = "") -> List:
+                 resume: bool, list_change: Optional[Dict] = None, proxy_note: str = "",
+                 user_change: Optional[Dict] = None) -> List:
     users_total = len(data["users"])
     done, pw_total = RunState(outdir, data).progress_counts()
-    excluded = len(data["excluded"])
+    excluded = sum(1 for u in data["users"] if u in data["excluded"])   # removed users don't count
     remaining_pw = pw_total - done
     to_spray = max(0, users_total - excluded)
     est = estimate_seconds(cfg, to_spray, remaining_pw)
@@ -439,6 +442,11 @@ def summary_rows(cfg: Dict, data: Dict, window: Optional[Window], realm: str, ou
         ("Users", f"{users_total}" + (f" ({excluded} already excluded)" if excluded else "")),
         ("Passwords", f"{pw_total}" + (f" ({done} done, {remaining_pw} remaining)" if resume else "")),
     ]
+    if user_change:
+        c = user_change
+        rows.append(("User list", f"REPLACED from {c['file']}: {c['kept']} kept, {c['added']} new (only the "
+                                  f"passwords not yet sprayed), {c['removed']} removed"
+                                  + (f", {c['excluded']} already excluded" if c["excluded"] else "")))
     if list_change:
         c = list_change
         to_go = c["kept_partial"] + c["kept_pending"] + c["added"]
@@ -487,11 +495,11 @@ def cmd_run(args) -> int:
     if args.resume and args.start_fresh:
         raise CliError("--resume and --start-fresh cannot be combined")
 
-    list_change = None
+    list_change = user_change = None
     if args.resume:
-        if args.users or args.domain or args.okta:
-            raise CliError("--resume uses the users and domain saved in the output directory; do not pass -u/-d "
-                           "(-p is allowed: it replaces the passwords not yet sprayed)")
+        if args.domain or args.okta:
+            raise CliError("--resume uses the domain saved in the output directory; do not pass -d/--okta "
+                           "(-u and -p are allowed: they replace the user list and the passwords not yet sprayed)")
         try:
             state = RunState.load(outdir)
         except StateError as exc:
@@ -509,9 +517,23 @@ def cmd_run(args) -> int:
             list_change = preview.replace_passwords(new_pw, time.time())
             list_change["file"] = args.passwords
             data = preview.data
+        if args.users:
+            preview = RunState(outdir, copy.deepcopy(data))         # applied only after confirmation
+            try:
+                new_users, warnings = read_users(args.users, preview.user_domain())
+            except (OSError, InputError, UnicodeDecodeError) as exc:
+                raise CliError(str(exc)) from None
+            if not new_users:
+                raise CliError(f"{args.users} has no usernames")
+            for w in warnings:
+                print(f"[!] {w}")
+            user_change = preview.replace_users(new_users, time.time())
+            user_change["file"] = args.users
+            data = preview.data
         if RunState(outdir, data).next_password_index() is None:
             print(f"Run in {outdir} has nothing left to spray"
                   + (" (every password in that list is already done)" if list_change else "")
+                  + (" (new users only get passwords not yet sprayed)" if user_change else "")
                   + f". See {outdir / 'timeline.html'}.")
             return 0
         cfg = resolve_config(args, base=state.data["config"])
@@ -537,7 +559,8 @@ def cmd_run(args) -> int:
             raise CliError(str(exc)) from None
         for w in warnings:
             print(f"[!] {w}")
-        data = {"users": users, "passwords": passwords, "tenant": tenant, "password_progress":
+        data = {"users": users, "passwords": passwords, "tenant": tenant, "user_domain": user_domain,
+                "password_progress":
                 [{"status": "pending"} for _ in passwords], "excluded": {}, "status": "new"}
         state = None
 
@@ -586,7 +609,7 @@ def cmd_run(args) -> int:
         realm = "[not checked in dry run]"
 
     rows = summary_rows(cfg, data, window, realm, outdir, resume=bool(args.resume), list_change=list_change,
-                        proxy_note=proxy_note)
+                        proxy_note=proxy_note, user_change=user_change)
     done, total = RunState(outdir, data).progress_counts()
     notes = aggressive(cfg) + lockout_notes(cfg, total - done)
     ui.summary("CloudTempo " + ("resume" if args.resume else "spray") + " summary", rows, notes)
@@ -604,9 +627,9 @@ def cmd_run(args) -> int:
             if dry:
                 shutil.rmtree(outdir / ".ledger", ignore_errors=True)
         state = RunState.create(outdir, config=cfg, tenant=tenant, users=data["users"],
-                                passwords=data["passwords"], now=clock.now())
+                                passwords=data["passwords"], now=clock.now(), user_domain=data["user_domain"])
     else:
-        if list_change:
+        if list_change or user_change:
             state.data = data
         state.data["config"] = cfg
 
@@ -644,6 +667,11 @@ def cmd_run(args) -> int:
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, on_signal)
 
+    if user_change:
+        c = user_change
+        state.event(clock.now(), "user_list_replaced",
+                    f"User list replaced from {c['file']}: {c['kept']} kept, {c['added']} new, {c['removed']} removed",
+                    **{k: v for k, v in c.items() if k != "file"})
     if list_change:
         c = list_change
         state.event(clock.now(), "password_list_replaced",

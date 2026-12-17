@@ -255,10 +255,51 @@ class DryRunTests(Base):
         r = self.run_cli("--resume", "-p", str(done_only), users=False)
         self.assertEqual(r.returncode, 0)
         self.assertIn("nothing left to spray", r.stdout)
-        # -u / -d still refused on resume
-        r = subprocess.run(self.args("--resume", "-u", str(self.users), users=False), env=self.env, cwd=self.tmp,
+        # -d still refused on resume
+        r = subprocess.run(self.args("--resume", "-d", "contoso.com", users=False), env=self.env, cwd=self.tmp,
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 1)
+
+    def test_resume_with_edited_user_list(self):
+        # Pause part-way through password 2 (Spring2026!) on a lockout of user3.
+        r = self.run_cli("--max-lockouts", "0", "--wait", "0", scenario={"user3:Spring2026!": "50053"}, sim_delay=0.3)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        st = self.state()
+        self.assertEqual(st["user_domain"], "contoso.com")
+        before = {u: dict(p) for u, p in st["pairs"].items()}
+        # Drop user6, keep the rest (user3 is locked), add two: one bare name, one full address.
+        edited = self.tmp / "edited-users.txt"
+        edited.write_text("\n".join(USERS[:5] + ["newbie", "other@contoso.com"]) + "\n")
+        r = self.run_cli("--resume", "-u", str(edited), "--wait", "0", users=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("5 kept, 2 new (only the passwords not yet sprayed), 1 removed, 1 already excluded", r.stdout)
+        st = self.state()
+        self.assertIn("newbie@contoso.com", st["users"])
+        for new in ("newbie@contoso.com", "other@contoso.com"):
+            self.assertNotIn("0", st["pairs"][new])                                    # finished before: skipped
+            self.assertEqual(set(st["pairs"][new]), {str(i) for i in range(1, len(PASSWORDS))})
+        self.assertEqual(st["pairs"]["user6@contoso.com"], before["user6@contoso.com"])  # removed: history kept
+        self.assertEqual(st["pairs"]["user3@contoso.com"], before["user3@contoso.com"])  # locked: still excluded
+        self.assertIn("user_list_replaced", (self.out / "events.jsonl").read_text())
+        self.assertEqual(st["user_changes"][-1]["added"], 2)
+
+    def test_resume_user_list_validates_only_new_users(self):
+        r = self.run_cli("--validate-users", "onedrive", "--max-lockouts", "0", "--wait", "0",
+                         scenario={"enum:user2": False, "user3:Spring2026!": "50053"}, sim_delay=0.3)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        edited = self.tmp / "edited-users.txt"
+        edited.write_text("\n".join(USERS + ["ghost", "newbie"]) + "\n")
+        r = self.run_cli("--resume", "-u", str(edited), "--wait", "0", users=False,
+                         scenario={"enum:ghost": False})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("Validating 2 users", r.stdout)
+        v = self.state()["validation"]
+        self.assertTrue(v["complete"])
+        self.assertEqual(set(v["unconfirmed"]), {"user2@contoso.com", "ghost@contoso.com"})
+        self.assertIn("newbie@contoso.com", v["confirmed"])
+        pairs = self.state()["pairs"]
+        self.assertNotIn("ghost@contoso.com", pairs)
+        self.assertIn("newbie@contoso.com", pairs)
 
     def test_refuses_without_confirmation_or_on_conflicts(self):
         a = [x for x in self.args() if x != "--yes"]

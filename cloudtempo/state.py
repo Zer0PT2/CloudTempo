@@ -61,7 +61,7 @@ class RunState:
 
     @classmethod
     def create(cls, outdir: Path, *, config: Dict, tenant: str, users: List[str],
-               passwords: List[str], now: float) -> "RunState":
+               passwords: List[str], now: float, user_domain: str = "") -> "RunState":
         ensure_private_dir(Path(outdir))
         data = {
             "schema": SCHEMA,
@@ -73,6 +73,7 @@ class RunState:
             "pause_detail": "",
             "config": config,
             "tenant": tenant,
+            "user_domain": user_domain,
             "users": users,
             "passwords": passwords,
             "validation": None,
@@ -238,6 +239,32 @@ class RunState:
                 stats["dropped"] += 1
         self.data["order"] = order
         self.data.setdefault("list_changes", []).append(dict(stats, ts=now, total=len(order)))
+        return stats
+
+
+    def user_domain(self) -> str:
+        """The domain added to bare usernames.  Runs saved before it was recorded: the
+        tenant for Microsoft 365; for Okta, the one domain every saved user has (if any)."""
+        if "user_domain" in self.data:
+            return self.data["user_domain"]
+        if self.data["config"].get("target") != "okta":
+            return self.data["tenant"]
+        domains = {u.split("@", 1)[1] if "@" in u else "" for u in self.users}
+        return domains.pop() if len(domains) == 1 else ""
+
+    def replace_users(self, new_list: List[str], now: float) -> Dict[str, int]:
+        """Spray ``new_list`` from now on.  New users only get the passwords not yet
+        finished.  Removed users keep their past attempts in the record.  Users already
+        excluded (valid, locked, ...) stay excluded if they are listed again."""
+        old = set(self.users)
+        new = set(new_list)
+        stats = {"kept": len(old & new), "added": len(new - old), "removed": len(old - new),
+                 "excluded": sum(1 for u in new_list if self.is_excluded(u))}
+        self.data["users"] = list(new_list)
+        v = self.data.get("validation")
+        if v and v.get("complete") and stats["added"]:
+            v["complete"] = False          # validate the new users before spraying them
+        self.data.setdefault("user_changes", []).append(dict(stats, ts=now, total=len(new_list)))
         return stats
 
 
