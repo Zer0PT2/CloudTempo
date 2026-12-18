@@ -138,7 +138,7 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--start-fresh", action="store_true", help="replace CloudTempo files in --output")
     g.add_argument("--plan", action="store_true",
                    help="run every check, print the summary and warnings as JSON, then exit "
-                        "(sends nothing and changes nothing; for scripts and the dashboard)")
+                        "(sends nothing and changes nothing; for scripts)")
     g.add_argument("--trevorspray-path", default=None, help="trevorspray executable")
     g.add_argument("--tool-error-limit", type=int, default=None,
                    help="network errors in a row (each stops trevorspray at once) before pausing (default 3)")

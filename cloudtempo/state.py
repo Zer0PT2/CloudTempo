@@ -1,6 +1,6 @@
 """Run state, findings files, and the event log for one output directory.
 
-Everything a teammate (or the future web app) needs to see what a spray is
+Everything a teammate (or a script) needs to see what a spray is
 doing lives here: ``cloudtempo.state.json`` (atomic snapshot) and
 ``events.jsonl`` (append-only timeline).  All files are created 0600 inside a
 0700 directory because they contain plaintext credentials.
