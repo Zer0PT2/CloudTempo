@@ -20,7 +20,7 @@ from . import __version__
 from .inputs import InputError, read_passwords, read_users
 from .ledger import RETENTION_SECONDS, TenantBusy, TenantLedger
 from .notify import Notifier
-from .reports import write_reports
+from .reports import load_events, render_combined, write_private_text, write_reports
 from .runner import (MSOL_HOST_V4, MSOL_HOST_V6, Campaign, build_spray_command, estimate_seconds,
                      proxy_check, tool_command_base)
 from .ui import make_ui
@@ -64,6 +64,7 @@ RUN_EPILOG = """examples:
   cloudtempo run --resume -o cloudtempo-out -p edited-passwords.txt   # swap in an edited list
   cloudtempo run --resume -o cloudtempo-out -u edited-users.txt       # new users get the passwords not yet sprayed
 other commands: status | pause | unpause | stop | report   (each takes -o DIR)
+  cloudtempo combine ~/engagement -o final.html   # one report for every round
 """
 
 
@@ -169,6 +170,12 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--json", action="store_true", help="machine-readable output")
     ls.add_argument("--no-scan", action="store_true",
                     help="only show runs CloudTempo recorded (skip scanning the home folder)")
+    cb = sub.add_parser("combine", help="one HTML report for every round of an engagement",
+                        description="Build one HTML report from several runs. Each DIR is a run's output folder, "
+                                    "or a folder whose subfolders are runs (e.g. the engagement folder).")
+    cb.add_argument("dirs", nargs="+", metavar="DIR", help="run folder, or a folder holding run folders")
+    cb.add_argument("-o", "--output", default="cloudtempo-combined.html",
+                    help="HTML file to write, or - for stdout (default cloudtempo-combined.html)")
     add_recon_parsers(sub)
     return p
 
@@ -817,6 +824,43 @@ def cmd_report(args) -> int:
     return 0
 
 
+def _round_dirs(paths: List[str]) -> List[Path]:
+    found: List[Path] = []
+    for raw in paths:
+        d = Path(raw).expanduser()
+        if RunState.exists(d):
+            runs = [d]
+        elif d.is_dir():
+            runs = sorted(c for c in d.iterdir() if c.is_dir() and RunState.exists(c))
+            if not runs:
+                raise CliError(f"no CloudTempo runs in {d} or its subfolders")
+        else:
+            raise CliError(f"{d} is not a folder")
+        for r in runs:
+            if r.resolve() not in {f.resolve() for f in found}:
+                found.append(r)
+    return found
+
+
+def cmd_combine(args) -> int:
+    dirs = _round_dirs(args.dirs)
+    names = [d.resolve().name for d in dirs]
+    rounds = []
+    for d in dirs:
+        label = d.resolve().name
+        if names.count(label) > 1:
+            label = f"{d.resolve().parent.name}/{label}"
+        rounds.append((label, _load(str(d)).data, load_events(d)))
+    page = render_combined(rounds)
+    if args.output == "-":
+        sys.stdout.write(page)
+        return 0
+    out = Path(args.output).expanduser()
+    write_private_text(out, page)
+    print(f"Wrote {out} ({len(rounds)} round{'s' if len(rounds) != 1 else ''}: {', '.join(r[0] for r in rounds)})")
+    return 0
+
+
 def cmd_recon(args) -> int:
     os.umask(0o077)
     domain = args.domain.strip().lower().lstrip("@")
@@ -1036,6 +1080,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             return cmd_flag(args, STOP_FILE, True)
         if args.command == "report":
             return cmd_report(args)
+        if args.command == "combine":
+            return cmd_combine(args)
         if args.command == "recon":
             return cmd_recon(args)
         if args.command == "users":

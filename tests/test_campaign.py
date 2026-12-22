@@ -91,6 +91,42 @@ class DryRunTests(Base):
         self.assertIn("user1@contoso.com:Spring2026!", creds)
         self.assertIn("NO MFA", creds)
 
+    def test_report_anchors_and_combined_rounds(self):
+        eng = self.tmp / "ACME"
+        r1 = self.run_cli(out=eng / "round1", scenario={"user1:Spring2026!": "50076"})
+        self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        r2 = self.run_cli(out=eng / "round2", scenario={"user2:Fall2026!": "200", "user3:Winter2026!": "50053"})
+        self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        page = (eng / "round1" / "timeline.html").read_text()
+        for anchor in ("valid", "lockouts", "ip-blocked", "review", "passwords", "timeline"):
+            self.assertIn(f'href="#{anchor}"', page)
+            self.assertIn(f'id="{anchor}"', page)
+
+        out = self.tmp / "final.html"
+        r = subprocess.run([sys.executable, "-m", "cloudtempo", "combine", str(eng), "-o", str(out)],
+                           env=self.env, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("2 rounds: round1, round2", r.stdout)
+        self.assertEqual(oct(out.stat().st_mode & 0o777), "0o600")
+        page = out.read_text()
+        self.assertIn("user1@contoso.com", page)
+        self.assertIn("user2@contoso.com", page)
+        self.assertIn('href="#round-2"', page)
+        self.assertIn('id="round-2"', page)
+        for anchor in ("rounds", "valid", "lockouts", "passwords"):
+            self.assertIn(f'href="#{anchor}"', page)
+        self.assertIn("<div class=k>Valid</div><div class=v>2</div>", page)
+
+        # same result from the two run folders, to stdout
+        r = subprocess.run([sys.executable, "-m", "cloudtempo", "combine", str(eng / "round2"),
+                            str(eng / "round1"), "-o", "-"],
+                           env=self.env, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLess(r.stdout.index("round1"), r.stdout.index("round2"))   # oldest round first
+        bad = subprocess.run([sys.executable, "-m", "cloudtempo", "combine", str(self.tmp / "state")],
+                             env=self.env, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(bad.returncode, 0)
+
     def test_lockout_streak_pauses_then_resumes(self):
         scenario = {f"user{i}:Winter2026!": "50053" for i in range(1, 7)}
         r = self.run_cli("--max-lockouts", "4", scenario=scenario, sim_delay=0.4)

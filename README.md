@@ -563,12 +563,19 @@ They're readable only by your user; store and delete them according to your agre
 | `invalid-users.txt` | Users that don't exist, are disabled, or have no password |
 | `review.txt` | Responses CloudTempo didn't recognize |
 | `results.csv`, `results.json` | Every user and password tried, and the result |
-| `timeline.html` | A summary page you can open in a browser: findings, lockouts and a timeline |
+| `timeline.html` | A summary page you can open in a browser: findings, lockouts and a timeline. Click a count at the top to jump to its list |
 | `cloudtempo.log` | Every trevorspray command and its full output |
 | `cloudtempo.state.json` | Saved progress, used by `--resume` and `status` |
 | `events.jsonl` | Timeline of events, one per line |
 
 `cloudtempo report -o cloudtempo-out` rebuilds `results.*` and `timeline.html`.
+
+If you sprayed in several rounds (one output folder each), `cloudtempo combine` builds one page for all of them: totals, a table of rounds, and every valid password, lockout and event marked with its round. Give it the run folders, or a folder that holds them:
+
+```
+cloudtempo combine ~/acme -o acme-final.html
+cloudtempo combine round1 round2 round3 -o final.html
+```
 
 CloudTempo exits with code `0` when finished, `2` when stopped or paused (resumable), and `1` on errors.
 
