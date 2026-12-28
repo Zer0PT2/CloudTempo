@@ -18,6 +18,11 @@ from .ledger import atomic_write_json
 from .schedule import fmt_ts
 
 
+def _cell(ts) -> str:
+    """A table cell time: UTC, the column header says so."""
+    return fmt_ts(ts, label=False)
+
+
 def write_private_text(path: Path, text: str) -> None:
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -50,7 +55,7 @@ def pair_rows(data: Dict) -> List[Dict]:
             rows.append({
                 "user": user, "password_number": i + 1, "password": passwords[i],
                 "status": rec.get("status", ""), "code": rec.get("code", ""),
-                "detail": rec.get("detail", ""), "time": fmt_ts(rec.get("ts")),
+                "detail": rec.get("detail", ""), "time": _cell(rec.get("ts")),
                 "_ts": rec.get("ts") or 0,
             })
     rows.sort(key=lambda r: (r["_ts"], r["user"]))
@@ -98,11 +103,11 @@ def write_reports(state) -> None:
     atomic_write_json(outdir / "results.json", report)
 
     buf = io.StringIO()
-    fields = ["time", "user", "password_number", "password", "status", "code", "detail"]
+    fields = ["time_utc", "user", "password_number", "password", "status", "code", "detail"]
     w = csv.DictWriter(buf, fieldnames=fields, extrasaction="ignore")
     w.writeheader()
     for r in rows:
-        w.writerow(r)
+        w.writerow(dict(r, time_utc=r["time"]))
     write_private_text(outdir / "results.csv", buf.getvalue())
     write_private_text(outdir / "timeline.html", render_html(data, load_events(outdir)))
 
@@ -174,7 +179,7 @@ def _password_rows(data: Dict) -> List[tuple]:
             rec = pairs.get(str(i))
             if rec:
                 statuses[rec["status"]] = statuses.get(rec["status"], 0) + 1
-        rows.append((i + 1, data["passwords"][i], p["status"], fmt_ts(p.get("started")), fmt_ts(p.get("finished")),
+        rows.append((i + 1, data["passwords"][i], p["status"], _cell(p.get("started")), _cell(p.get("finished")),
                      ", ".join(f"{k} {v}" for k, v in sorted(statuses.items()))))
     return rows
 
@@ -200,14 +205,14 @@ def render_html(data: Dict, events: List[Dict]) -> str:
              ("Attempts", c["attempts"], ""), ("Passwords", f"{s['passwords_done']}/{s['passwords']}", "passwords"),
              ("Users", s["users"], ""), ("Pace", _pace(cfg), "")]
 
-    attempt_headers = ["Time", "User", "Password", "Code", "Detail"]
+    attempt_headers = ["Time (UTC)", "User", "Password", "Code", "Detail"]
     sections = [
         _section("valid", "Valid credentials", _table(
-            attempt_headers, [(fmt_ts(f["ts"]), f["user"], f["password"], f["code"], f["detail"])
+            attempt_headers, [(_cell(f["ts"]), f["user"], f["password"], f["code"], f["detail"])
                               for f in data["findings"]])),
         _section("lockouts", "Lockouts", _table(
-            ["Time", "User", "Password #", "Code"],
-            [(fmt_ts(x["ts"]), x["user"], x["password_index"] + 1, x["code"]) for x in data["lockouts"]])),
+            ["Time (UTC)", "User", "Password #", "Code"],
+            [(_cell(x["ts"]), x["user"], x["password_index"] + 1, x["code"]) for x in data["lockouts"]])),
         _section("ip-blocked", "IP blocked", _table(
             attempt_headers, [(r["time"], r["user"], r["password"], r["code"], r["detail"])
                               for r in _pairs_with(data, "ip_blocked")])),
@@ -215,14 +220,14 @@ def render_html(data: Dict, events: List[Dict]) -> str:
             attempt_headers, [(r["time"], r["user"], r["password"], r["code"], r["detail"])
                               for r in _pairs_with(data, "review")])),
         _section("passwords", "Passwords", _table(
-            ["#", "Password", "Status", "Started", "Finished", "Outcomes"], _password_rows(data))),
+            ["#", "Password", "Status", "Started (UTC)", "Finished (UTC)", "Outcomes"], _password_rows(data))),
         _section("timeline", "Timeline", _table(
-            ["Time", "Event", "Message"],
-            [(fmt_ts(ev.get("ts")), ev.get("type", ""), ev.get("message", "")) for ev in events])),
+            ["Time (UTC)", "Event", "Message"],
+            [(_cell(ev.get("ts")), ev.get("type", ""), ev.get("message", "")) for ev in events])),
     ]
     banner = f"<p class=warn>{e(s['status'].upper())}: {e(s['pause_detail'])}</p>" if s["pause_detail"] else ""
     dry = "<p class=warn>DRY RUN - simulated results, no authentication was sent.</p>" if s["dry_run"] else ""
-    intro = (f"<p class=muted>Generated {e(fmt_ts(data['updated']))}. Contains plaintext credentials - "
+    intro = (f"<p class=muted>Generated {e(fmt_ts(data['updated'], seconds=False))}. Contains plaintext credentials - "
              f"handle as engagement evidence.</p>\n{dry}{banner}{_tiles(stats)}")
     return _page(title, intro, "\n".join(sections))
 
@@ -251,12 +256,12 @@ def render_combined(rounds: List[Tuple[str, Dict, List[Dict]]]) -> str:
         name = label + (" (dry run)" if s["dry_run"] else "")
         link = _Raw(f'<a href="#{anchor}">{e(name)}</a>')
         status = s["status"] + (f" ({s['pause_reason']})" if s["pause_reason"] else "")
-        round_rows.append((link, s["tenant"], status, fmt_ts(s["created"]), fmt_ts(s["updated"]), c["valid"],
+        round_rows.append((link, s["tenant"], status, _cell(s["created"]), _cell(s["updated"]), c["valid"],
                            c["locked"], c.get("ip_blocked", 0), c["review"], c["attempts"],
                            f"{s['passwords_done']}/{s['passwords']}", s["users"], _pace(data["config"])))
-        valid += [(label, fmt_ts(f["ts"]), f["user"], f["password"], f["code"], f["detail"])
+        valid += [(label, _cell(f["ts"]), f["user"], f["password"], f["code"], f["detail"])
                   for f in data["findings"]]
-        locks += [(label, fmt_ts(x["ts"]), x["user"], data["passwords"][x["password_index"]]
+        locks += [(label, _cell(x["ts"]), x["user"], data["passwords"][x["password_index"]]
                    if 0 <= x["password_index"] < len(data["passwords"]) else "", x["code"])
                   for x in data["lockouts"]]
         blocked += [(label, r["time"], r["user"], r["password"], r["code"], r["detail"])
@@ -271,27 +276,27 @@ def render_combined(rounds: List[Tuple[str, Dict, List[Dict]]]) -> str:
              ("Locked", sums["locked"], "lockouts"), ("IP blocked", sums["ip_blocked"], "ip-blocked"),
              ("Review", sums["review"], "review"), ("Attempts", sums["attempts"], ""),
              ("Passwords", f"{pw_done}/{pw_total}", "passwords"), ("Users", len(users), "")]
-    attempt_headers = ["Round", "Time", "User", "Password", "Code", "Detail"]
+    attempt_headers = ["Round", "Time (UTC)", "User", "Password", "Code", "Detail"]
     timeline.sort(key=lambda t: t[0])
     sections = [
         _section("rounds", "Rounds", _table(
-            ["Round", "Tenant", "Status", "Started", "Updated", "Valid", "Locked", "IP blocked", "Review",
+            ["Round", "Tenant", "Status", "Started (UTC)", "Updated (UTC)", "Valid", "Locked", "IP blocked", "Review",
              "Attempts", "Passwords", "Users", "Pace"], round_rows)),
         _section("valid", "Valid credentials", _table(attempt_headers, valid)),
-        _section("lockouts", "Lockouts", _table(["Round", "Time", "User", "Password", "Code"], locks)),
+        _section("lockouts", "Lockouts", _table(["Round", "Time (UTC)", "User", "Password", "Code"], locks)),
         _section("ip-blocked", "IP blocked", _table(attempt_headers, blocked)),
         _section("review", "To review", _table(attempt_headers, review)),
         _section("passwords", "Passwords", "".join(
-            f'<h3 id="{a}">{e(name)}</h3>' + _table(["#", "Password", "Status", "Started", "Finished", "Outcomes"],
+            f'<h3 id="{a}">{e(name)}</h3>' + _table(["#", "Password", "Status", "Started (UTC)", "Finished (UTC)", "Outcomes"],
                                                      rows)
             for a, name, rows in passwords)),
         _section("timeline", "Timeline", _table(
-            ["Time", "Round", "Event", "Message"], [(fmt_ts(ts), lab, typ, msg) for ts, lab, typ, msg in timeline])),
+            ["Time (UTC)", "Round", "Event", "Message"], [(_cell(ts), lab, typ, msg) for ts, lab, typ, msg in timeline])),
     ]
     dry = ("<p class=warn>Includes dry runs - their results are simulated.</p>"
            if any(r[1]["config"].get("dry_run") for r in rounds) else "")
     newest = max((r[1].get("updated") or 0) for r in rounds) if rounds else None
     intro = (f"<p class=muted>Combined report of {len(rounds)} round{'s' if len(rounds) != 1 else ''}, "
-             f"last updated {e(fmt_ts(newest))}. Contains plaintext credentials - handle as engagement evidence."
+             f"last updated {e(fmt_ts(newest, seconds=False))}. Contains plaintext credentials - handle as engagement evidence."
              f"</p>\n{dry}{_tiles(stats)}")
     return _page(title, intro, "\n".join(sections))

@@ -570,6 +570,8 @@ They're readable only by your user; store and delete them according to your agre
 
 `cloudtempo report -o cloudtempo-out` rebuilds `results.*` and `timeline.html`.
 
+All times CloudTempo prints, logs or writes to a report are UTC. A `--window` still follows its `--tz`; waits for it show both (`until 2026-12-29 07:00 UTC, 02:00 EST`).
+
 If you sprayed in several rounds (one output folder each), `cloudtempo combine` builds one page for all of them: totals, a table of rounds, and every valid password, lockout and event marked with its round. Give it the run folders, or a folder that holds them:
 
 ```

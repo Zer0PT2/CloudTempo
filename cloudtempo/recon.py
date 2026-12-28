@@ -538,7 +538,7 @@ def run_recon(domain: str, outdir: Path, *, org: str = "", extra_domains: Iterab
     _write(logfile, "")
 
     def vlog(msg: str) -> None:
-        line = f"[{dt.datetime.now().strftime('%H:%M:%S')}] {msg}"
+        line = f"[{dt.datetime.now(dt.timezone.utc).strftime('%H:%M:%S')} UTC] {msg}"
         with open(logfile, "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
         if verbose:
@@ -549,7 +549,7 @@ def run_recon(domain: str, outdir: Path, *, org: str = "", extra_domains: Iterab
 
     def summary_log(msg: str) -> None:
         with open(logfile, "a", encoding="utf-8") as fh:
-            fh.write(f"[{dt.datetime.now().strftime('%H:%M:%S')}] {msg}\n")
+            fh.write(f"[{dt.datetime.now(dt.timezone.utc).strftime('%H:%M:%S')} UTC] {msg}\n")
         screen_log(msg)
 
     raw_http = http

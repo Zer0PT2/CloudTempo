@@ -161,11 +161,16 @@ class Window:
         return f"{self.start // 60:02d}:{self.start % 60:02d}-{self.end // 60:02d}:{self.end % 60:02d} {days}{zone}"
 
 
-def fmt_ts(ts: Optional[float], tz=None, with_date: bool = True) -> str:
+def fmt_ts(ts: Optional[float], tz=None, with_date: bool = True, seconds: bool = True, label: bool = True) -> str:
+    """A timestamp in UTC (``2026-12-28 17:45:09 UTC``), or in TZ when given (labelled with its abbreviation).
+    ``label=False`` leaves the zone off, for table columns whose header says it."""
     if not ts:
         return "-"
-    d = dt.datetime.fromtimestamp(ts, tz=tz) if tz else dt.datetime.fromtimestamp(ts)
-    return d.strftime("%Y-%m-%d %H:%M:%S" if with_date else "%H:%M:%S")
+    d = dt.datetime.fromtimestamp(ts, tz=tz or dt.timezone.utc)
+    text = d.strftime(("%Y-%m-%d " if with_date else "") + ("%H:%M:%S" if seconds else "%H:%M"))
+    if label:
+        text += " UTC" if tz is None else f" {d.tzname()}"
+    return text
 
 
 def fmt_duration(seconds: float) -> str:

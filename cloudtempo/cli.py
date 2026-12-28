@@ -484,7 +484,7 @@ def summary_rows(cfg: Dict, data: Dict, window: Optional[Window], realm: str, ou
          if cfg.get("webhook") else "off"),
         ("-", ""),
         ("Output", str(outdir)),
-        ("Estimate", f"{fmt_duration(est)} of spraying+waiting (finish ~{fmt_ts(_now() + est)}"
+        ("Estimate", f"{fmt_duration(est)} of spraying+waiting (finish ~{fmt_ts(_now() + est, seconds=False)}"
                      f"{', plus time outside the window' if window else ''})"),
         ("Command", cmd),
     ]
@@ -770,7 +770,7 @@ def cmd_status(args) -> int:
     running = " (running)" if s["running"] else ""
     print(f"  Status     : {s['status']}{reason}{running}" + (f" - {s['pause_detail']}" if s["pause_detail"] else ""))
     if s["waiting_until"]:
-        print(f"  Waiting    : {s['waiting_reason']} until {fmt_ts(s['waiting_until'])}")
+        print(f"  Waiting    : {s['waiting_reason']} until {fmt_ts(s['waiting_until'], seconds=False)}")
     print(f"  Progress   : {s['passwords_done']}/{s['passwords']} passwords, {c['attempts']} attempts")
     print(f"  Pace       : {s['pace']['limit']} per {s['pace']['wait_minutes']:g} min, "
           f"{s['pace']['delay_seconds']:g}s delay")
@@ -912,12 +912,11 @@ def cmd_recon(args) -> int:
 def cmd_local(args) -> int:
     os.umask(0o077)
     from .local import collect_local, write_local_section
-    import datetime as _dt
     outdir = Path(args.recon).resolve()
     outdir.mkdir(parents=True, exist_ok=True, mode=0o700)
 
     def vlog(m: str) -> None:
-        line = f"[{_dt.datetime.now().strftime('%H:%M:%S')}] {m}"
+        line = f"[{fmt_ts(time.time(), with_date=False)}] {m}"
         with open(outdir / "recon.log", "a", encoding="utf-8") as fh:
             fh.write(line + "\n")
         if args.verbose:

@@ -240,7 +240,9 @@ class Campaign:
         if target <= now:
             return None
         tz = self.window.tz if self.window else None
-        msg = f"{why}: waiting {fmt_duration(target - now)} (until {fmt_ts(target, tz)})"
+        # UTC like every other time; the window's own zone alongside, since that's how the window was set.
+        local = f", {fmt_ts(target, tz, with_date=False, seconds=False)}" if tz else ""
+        msg = f"{why}: waiting {fmt_duration(target - now)} (until {fmt_ts(target, seconds=False)}{local})"
         self.ui.waiting(msg)
         self.ui.status.phase, self.ui.status.wait_until, self.ui.status.wait_reason = "waiting", target, why
         self.event("wait", msg, until=target)

@@ -164,7 +164,7 @@ class PlainUI:
 
     # -- log lines -----------------------------------------------------------
     def _plain_line(self, kind: str, msg: str) -> str:
-        return f"[{fmt_ts(self.clock.now(), self.tz, with_date=False)}] {KINDS[kind][0]} {msg}"
+        return f"[{fmt_ts(self.clock.now(), with_date=False)}] {KINDS[kind][0]} {msg}"
 
     def _emit(self, kind: str, msg: str) -> None:
         plain = self._plain_line(kind, msg)
@@ -240,7 +240,7 @@ class RichUI(PlainUI):
             self.sink(self._plain_line(kind, msg))
         _sym, icon, style = KINDS[kind]
         line = Text()
-        line.append(fmt_ts(self.clock.now(), self.tz, with_date=False), style="ct.dim")
+        line.append(fmt_ts(self.clock.now(), with_date=False), style="ct.dim")
         line.append(f"  {icon} ", style=style)
         line.append(msg, style=style if kind in ("good", "bad", "lock") else ("ct.dim" if kind == "dim" else ""))
         self.console.print(line)
@@ -389,7 +389,7 @@ class _Bar:
                 left = max(0.0, (st.wait_until or now) - now)
                 label = Text.assemble(("⏳ ", "ct.key"), (_clock(left), "ct.key"),
                                       (f"  {st.wait_reason}", "ct.info"),
-                                      (f"  (until {fmt_ts(st.wait_until, self.ui.tz, with_date=False)})", "ct.dim"))
+                                      (f"  (until {fmt_ts(st.wait_until, with_date=False, seconds=False)})", "ct.dim"))
             top.add_row(label, "", "")
         elif st.password_total and st.passwords_done >= st.password_total:
             top.add_row(Text("🏁 All passwords done, finishing up", style="ct.good"), "", "")
@@ -420,7 +420,7 @@ class _Bar:
         ))
         timing = Text.assemble(
             ("  ⏱ ", "ct.dim"), (f"{fmt_duration(elapsed)} elapsed", "ct.dim"),
-            ("   🏁 ", "ct.dim"), (f"ETA {_when(eta, self.ui.tz)}" if eta else "ETA -", "ct.dim"),
+            ("   🏁 ", "ct.dim"), (f"ETA {_when(eta)}" if eta else "ETA -", "ct.dim"),
             ("   ·   Ctrl-C to stop, 'cloudtempo pause' to hold", "ct.dim"),
         )
         counts.no_wrap = timing.no_wrap = True
@@ -428,10 +428,9 @@ class _Bar:
         return Group(Rule(style="ct.border"), top, overall, counts, timing)
 
 
-def _when(ts: float, tz=None) -> str:
+def _when(ts: float) -> str:
     import datetime as dt
-    d = dt.datetime.fromtimestamp(ts, tz=tz) if tz else dt.datetime.fromtimestamp(ts)
-    return d.strftime("%a %d %b %H:%M")
+    return dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).strftime("%a %d %b %H:%M UTC")
 
 
 def _clock(seconds: float) -> str:

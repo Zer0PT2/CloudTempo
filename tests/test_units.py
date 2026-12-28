@@ -328,3 +328,16 @@ class ProxyCheckTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("not a SOCKS5 proxy", detail)
         self.assertFalse(proxy_check("socks5://127.0.0.1:1")[0])
+
+
+class UtcTimeTests(unittest.TestCase):
+    def test_fmt_ts_is_utc_and_labelled(self):
+        from cloudtempo.schedule import fmt_ts
+        ts = dt.datetime(2026, 12, 28, 17, 45, 9, tzinfo=dt.timezone.utc).timestamp()
+        self.assertEqual(fmt_ts(ts), "2026-12-28 17:45:09 UTC")
+        self.assertEqual(fmt_ts(ts, seconds=False), "2026-12-28 17:45 UTC")
+        self.assertEqual(fmt_ts(ts, with_date=False), "17:45:09 UTC")
+        self.assertEqual(fmt_ts(ts, label=False), "2026-12-28 17:45:09")
+        from zoneinfo import ZoneInfo
+        self.assertEqual(fmt_ts(ts, ZoneInfo("America/New_York"), with_date=False, seconds=False), "12:45 EST")
+        self.assertEqual(fmt_ts(None), "-")
